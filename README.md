@@ -1,43 +1,82 @@
-# KeyChat
+# KeyChat v2
 
-在线体验：**https://chat.toumyou.com**
+[English](README.en.md) · [部署指南](docs/DEPLOYMENT.md) · [加密协议](docs/PROTOCOL.md) · [安全政策](SECURITY.md)
 
-私钥登录、端到端加密、**不存储聊天数据**的聊天室。改自 [cloudflare/workers-chat-demo](https://github.com/cloudflare/workers-chat-demo)（Durable Objects + WebSocket）。
+一个以密钥为身份的端到端加密聊天应用，运行在 Cloudflare Workers / Durable Objects 上。默认只实时转发；每个会话可以选择开启最多 24 小时的离线密文投递。服务器不持有消息解密密钥。
+
+![KeyChat 微信风格](docs/screenshots/wechat.png)
 
 ## 功能
 
-- **私钥登录**：以太坊风格 secp256k1 私钥（0x + 64 位十六进制），可在页面生成或导入。服务器发一次性随机数，浏览器用 EIP-191 `personal_sign` 签名，服务器由签名还原地址。私钥不会离开浏览器。
-- **群聊房间**：房间名 + 可选密码。服务器只看得到 `sha256(房间名, 密码)`；消息用 PBKDF2(房间名 + 密码) 推出的 AES-256-GCM 密钥加密。
-- **一对一私聊**：双方用 secp256k1 ECDH（我的私钥 × 对方公钥）+ HKDF 推出密钥。对方公钥由服务器从登录签名还原后转交，浏览器会再核对「公钥 → 地址」，服务器无法掉包。
-- **即时邀请**：每个地址有一个只在内存中运作的收件箱，私聊邀请经签名验证后转给在线的对方。
-- **消息签名**：每则消息都对密文签名，服务器和接收者都会验证，无法冒充。
+- **三套完整界面**：微信风格、QQ 风格、iMessage 风格；桌面双栏、移动端单栏；中文、日本語、English。
+- **密码房间**：600,000 轮 PBKDF2，再以 HKDF 分离房间 ID 和认证密钥；非空密码至少 12 个字符。
+- **私聊**：身份签名的临时 ECDH + Double Ratchet，六组安全码核对。
+- **群聊**：每人独立 Sender Key；成员加入、退出、移除时换钥；房主移除成员、房间人数限制。
+- **本地密钥库**：选择仅内存、本地口令加密或支持 PRF 的 Passkey；不明文保存私钥。旧版私钥须明确迁移。
+- **抗重放**：签名、持久化去重、实时消息 ±2 分钟时间窗；消息按 256 字节补齐。
+- **离线密文**：逐会话选择，需先保存加密密钥库；确认投递后删除，最长 24 小时。
+- **加密附件**：浏览器先加密再上传 R2；最多 10 MiB，24 小时有效；文件密钥随加密消息发送。
+- **音视频**：私聊 WebRTC，信令经过端到端加密；接听后才请求麦克风/摄像头；可配置 Cloudflare TURN。
+- **离线邀请通知**：可安装 PWA、主动订阅 Web Push；通知只显示有新邀请。
+- **日常聊天**：本地加密备注、ENS 查询、安全 Markdown、输入状态、表情回应、@ 地址提醒。
+- **钱包登录**：MetaMask 签署绑定站点和用途的文字，派生独立聊天身份；聊天地址与钱包地址不同。
 
-## 不存储
+## 本地运行
 
-- 原版会把最近 100 则消息写进 Durable Object storage；这里全部拿掉，程序里没有任何 storage 读写。
-- 服务器只把密文即时转给同一房间里在线的连线。离线的人收不到，后来进房间的人也看不到之前的消息。
-- 浏览器端消息只存在分页内存里，重新整理就没了。只有勾选「记住私钥」时才会把私钥存进 localStorage。
+需要 Node.js 24+。
 
-## 指令
-
-```bash
-npm install
-npm run dev        # 本机 http://localhost:8787
-node test/e2e.mjs  # 端到端测试（另开终端，dev 要先跑着）
-npm run deploy     # 部署到 Cloudflare
+```sh
+npm ci
+npm run build
+npm run dev
 ```
 
-`public/app.js` 是 esbuild 打包产物，不进版本库；`npm run dev` / `npm run deploy` 会自动生成。
+打开 Wrangler 打印的 localhost 地址。`dev` 仅在 localhost/127.0.0.1 跳过 Turnstile；生产环境默认拒绝未配置的验证。默认配置未绑定 R2、Web Push 或 TURN，相关能力需按部署指南配置。
 
-部署后在 Cloudflare 后台给 Worker 绑定自定义域名即可（chat.toumyou.com 就是这样设置的）。
+无需 Cloudflare 登录的完整本地演示（包含模拟 R2）：
 
-## 限制
+```sh
+npm run build
+node test/server.mjs
+```
 
-- 无密码的公开房间：知道房间名的人（包括服务器营运者猜到名字时）都能解开，要隐私请加密码。
-- 私聊要双方同时在线才能建立密钥、收到消息。
-- 不使用存有资产的钱包私钥；页面签的只是登录与消息文字，但私钥本身放在浏览器里，风险仍高于硬件钱包。
-- 没有前向保密：私钥外泄后，被录下的私聊密文可以被解开。
+打开 `http://127.0.0.1:8791`，用两个不同浏览器配置文件/隐私窗口创建身份测试。不要在同一浏览器的多个标签页同时打开同一身份。测试服务器仅供本机开发。
 
-## 许可证
+## 使用
 
-BSD 3-Clause，沿用 cloudflare/workers-chat-demo 的授权，详见 [LICENSE](LICENSE)。
+1. 创建或导入私钥，先备份。可选择本地口令或 Passkey 加密保存；没有保存的密钥在页面关闭后无法恢复。
+2. 与朋友输入相同房间名和密码，或用对方的**聊天地址**发起私聊。
+3. 私聊首次建立需双方在线；通过可信渠道核对安全码。
+4. 开启离线投递前保存本地密钥库。解锁原浏览器的原会话才能接收旧密文；已读消息不会作为聊天记录保存。
+5. 在设置中切换主题、语言，主动开启通知；房主可在成员面板移除身份。
+
+Passkey PRF 取决于浏览器与认证器支持，不能保证每台设备都有 Face ID/指纹解锁；不支持时明确选择口令模式。钱包签名派生的身份依赖相同钱包、站点和签名结果，切换域名会改变身份；务必备份聊天私钥，不要向他人泄露派生用签名。
+
+## 界面预览
+
+| QQ 风格 | iMessage 风格 |
+|---|---|
+| ![QQ](docs/screenshots/qq.png) | ![iMessage](docs/screenshots/imessage.png) |
+
+[登录页](docs/screenshots/login.png) · [手机界面](docs/screenshots/mobile.png)
+
+## 验证与部署
+
+```sh
+npm run check                  # 构建、加密单元测试、Miniflare 集成测试
+npx playwright install chromium
+npm run test:browser           # 双浏览器真实加密通信和 UI 验证
+npm audit --audit-level=high
+```
+
+已有 Chrome 时可使用 `PLAYWRIGHT_CHANNEL=chrome npm run test:browser`。测试使用虚拟摄像头和麦克风，不采集真实媒体。
+
+GitHub Actions 在 push / PR 时测试；只有 main 的 push 且测试通过才部署 `chat.toumyou.com`。部署依赖 Cloudflare、Turnstile 和 GitHub secrets；可选服务配置、迁移及回滚见 [部署指南](docs/DEPLOYMENT.md)。Dependabot 每周检查 npm 和 Actions。
+
+## 安全边界
+
+v2 是自定义协议实现，尚未经过独立密码学审计，也不与 Signal 协议互通。前向保密不代表正在使用的设备被攻破后仍安全：XSS、恶意浏览器扩展、已解锁设备或旧密钥库备份仍可能暴露密钥。元数据、通信时序和密文长度区间可见。公开房间无密码保护，踢出身份不能阻止同一人另建身份。
+
+v1 房间、会话和密文与 v2 不兼容；v1 API 返回 426。升级后所有客户端需刷新并重新建立会话。详细保证和存储清单见 [协议说明](docs/PROTOCOL.md)，漏洞请遵循 [SECURITY.md](SECURITY.md)。
+
+License: see [LICENSE](LICENSE) (BSD-style terms; original attribution retained).

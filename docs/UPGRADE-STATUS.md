@@ -1,0 +1,41 @@
+# v2 交付记录 · 2026-12-01
+
+项目：`/Volumes/sun/opencode/keychat`。分支：`codex/security-ui-v2`。
+
+## 已发布
+
+- 生产站点：https://chat.toumyou.com
+- Cloudflare 版本：`96794281-68cf-42f7-b5b9-e5f0c527a2c5`
+- 生产 `LOCAL_DEV=false`，Turnstile 验证启用。
+- 私有 R2 `keychat-ciphertext`，24 小时 DO 清理 + 1 天 lifecycle 后备。
+- VAPID Web Push 密钥已注入 Worker；通知须由用户在浏览器主动订阅。
+- 生产配置和凭据未提交 Git；本机管理配置保存在用户 `.config/keychat`，仅文件所有者可读。
+- GitHub Dependabot alerts、自动安全修复、private vulnerability reporting 已启用。
+
+## 已完成的实现
+
+密码房间慢派生、口令/PRF 加密密钥库、重放防护、长度填充、私聊 Double Ratchet、群聊 Sender Keys 和成员换钥、安全码、可选离线密文、R2 加密附件、PWA/Web Push、WebRTC 音视频、加密备注、ENS、输入状态、回应、提及、安全 Markdown、中日英、钱包派生身份、三套响应式主题、CI/部署工作流、安全政策和中英文文档。
+
+这是自定义协议，未经过独立密码学审计；完整保证和限制见 PROTOCOL.md / SECURITY.md。
+
+## 验证
+
+- 12 项 Node 单元测试：慢派生、填充、ratchet 换钥与乱序、伪造状态保护、群链、vault、指纹/时效、TTL 清理、验证与推送端点、钱包域名隔离、PRF 不支持时安全失败、跨实例配额。
+- 12 项 Miniflare 集成检查：签名认证、转发、重放、超时、伪造、邀请、私聊隔离、成员上限、踢出、离线恢复、并发一次性上传许可、v1/跨源拒绝。
+- 5 项 Chrome 双端浏览器场景：群聊/Markdown/附件/主题/翻译/手机、私聊/安全码/备注/视频通话、群聊离线恢复、登录迁移、私聊 ratchet 离线恢复。
+- npm audit：0 vulnerabilities。
+- Wrangler 真实生产绑定 dry-run 通过；已发布并检查首页、v2 配置和 v1 拒绝。
+
+## 外部配置边界
+
+1. **TURN 尚未启用。** 创建 TURN key 的 Cloudflare API 返回 HTTP 403，现有 OAuth 不含 Realtime/Calls 管理权限。直连 WebRTC 已通过虚拟媒体双端测试；严格 NAT 场景需配置 `TURN_KEY_ID` 和 `TURN_KEY_API_TOKEN`。不要将直连测试理解成跨所有网络的连通性保证。
+2. **GitHub 自动部署缺 `CLOUDFLARE_API_TOKEN`。** 账户 ID、Turnstile secret 和非机密 variables 已配置；本次使用本机 OAuth 成功发布。独立 CI token 不能用本机 OAuth token 替代。配置限定账户的 Workers 部署 token 后，main push 工作流才能自动发布。
+3. **真实设备验收**：Passkey PRF 的 Face ID/指纹及后台推送需在支持的实际设备上验证。自动测试验证 PRF 缺失时安全失败，不声称测试过真实生物识别硬件。钱包签名测试使用确定性模拟 provider，未操纵用户真实钱包。
+4. 首次私聊需双方在线；离线恢复依赖同一加密本地会话，已读消息不会持久化成聊天记录；ENS 名称不会自动映射到钱包派生的聊天地址。
+
+## 操作入口
+
+- 使用：[README.md](../README.md)
+- 部署：[DEPLOYMENT.md](DEPLOYMENT.md)
+- 截图：[screenshots](screenshots)
+- 源码旧版保存在 Git `origin/main` 历史（合并前），本次修改均位于独立分支。初始文件副本还在 `/private/tmp/keychat-before-v2`。

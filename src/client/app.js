@@ -1,415 +1,389 @@
-// KeyChat 浏览器端：私钥登录、群聊 / 私聊、端到端加密
-// 聊天内容只存在这个分页的内存里，不写进 localStorage，也不送到服务器保存。
-import { signPersonal, recoverPersonal, addressFromPub, isAddress, toChecksum } from '../shared/eth.js';
-import { loginMessage, msgMessage, inviteMessage, LIMITS } from '../shared/protocol.js';
-import { roomIdOf, dmRoomIdOf, roomKey, dmKey, encrypt, decrypt, newPrivateKey, normalizePriv, accountOf } from './crypto.js';
-
-const $ = (s) => document.querySelector(s);
-const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
-const short = (a) => a.slice(0, 6) + '…' + a.slice(-4);
-const wsBase = () => (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host;
-
-const S = {
-  priv: null, me: null,          // 目前登录的私钥与帐户
-  convs: new Map(),              // 会话：id → Conv
-  active: null,                  // 目前显示的会话 id
-  inbox: null,                   // 收件箱连线
-  names: new Map()               // 我给地址取的备注（只在内存）
-};
-
-/* ========================= 登录 ========================= */
-const KEY_STORE = 'keychat.priv';
-
-function savedKey() {
-  return sessionStorage.getItem(KEY_STORE) || localStorage.getItem(KEY_STORE);
-}
-
-function showLogin() {
-  $('#login').hidden = false;
-  $('#app').hidden = true;
-}
-
-function login(privHex, remember) {
-  S.priv = normalizePriv(privHex);
-  S.me = accountOf(S.priv);
-  sessionStorage.setItem(KEY_STORE, S.priv);
-  if (remember) localStorage.setItem(KEY_STORE, S.priv); else localStorage.removeItem(KEY_STORE);
-  $('#login').hidden = true;
-  $('#app').hidden = false;
-  $('#meAddr').textContent = S.me.address;
-  $('#meIcon').src = identicon(S.me.address);
-  connectInbox();
-  const hashRoom = decodeURIComponent(location.hash.slice(1));
-  if (hashRoom.startsWith('dm:') && isAddress(hashRoom.slice(3))) openDM(toChecksum(hashRoom.slice(3)));
-  else if (hashRoom) openRoom(hashRoom, '');
-  else renderAll();
-}
-
-function logout() {
-  for (const c of S.convs.values()) c.close();
-  S.convs.clear();
-  if (S.inbox) S.inbox.close();
-  S.priv = null; S.me = null; S.active = null;
-  sessionStorage.removeItem(KEY_STORE);
-  localStorage.removeItem(KEY_STORE);
-  $('#privInput').value = '';
-  showLogin();
-}
-
-/* ========================= 连线（自动重连 + 签名登录） ========================= */
-class Socket {
-  constructor(path, handlers) {
-    this.path = path; this.h = handlers; this.retry = 0; this.closed = false;
-    this.open();
+import DOMPurify from 'dompurify';
+import { marked } from 'marked';
+import { signPersonal, recoverPersonal, addressFromPub, isAddress, toChecksum, hex, unhex } from '../shared/eth.js';
+import { loginMessage, helloMessage, packetMessage, inviteMessage, canonical, fresh, validPacket, LIMITS } from '../shared/protocol.js';
+import { roomSecrets, dmRoomIdOf, encrypt, decrypt, newPrivateKey, normalizePriv, accountOf, randomId, random, keypair, pairKey, safetyCode, kdf, enc } from './crypto.js';
+import { DoubleRatchet, SenderChain } from './ratchet.js';
+import { createVault, unlockVault, vaultInfo, saveState, loadState, legacyKey, removeLegacy, forgetVault } from './vault.js';
+import { walletLogin, lookupENS, resolveENS } from './wallet.js';
+import { uploadFile, downloadFile } from './files.js';
+import { Calls } from './calls.js';
+import { t, setLanguage, localize } from './i18n.js';
+const $ = s=>document.querySelector(s);
+const el = (tag,cls,text)=>{ const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+const short = a=>a.slice(0,6)+'…'+a.slice(-4);
+const S = { priv:null, me:null, vault:null, convs:new Map(), active:null, names:{}, ens:new Map(), inbox:null, config:null, save:Promise.resolve(), invites:new Set(), lock:null };
+const nameOf = a=>S.names[a] || S.ens.get(a) || short(a);
+function toast(text) { $('#notice').textContent = text; $('#notice').hidden = false; clearTimeout(toast.timer); toast.timer = setTimeout(()=>$('#notice').hidden = true,6000); }
+const report = e=>toast(e?.message || String(e));
+function run(fn) { return async e=>{ e?.preventDefault(); try { await fn(e); } catch (error) { report(error); } }; }
+function avatar(address) { const e = el('span','avatar',address.slice(2,4).toUpperCase()); e.dataset.tone = String(parseInt(address.slice(2,4),16)%6); return e; }
+async function human(action) {
+  if (S.config.local) return '';
+  if (!S.config.turnstile) throw new Error(t('Verification is not configured'));
+  if (!window.turnstile) {
+    await new Promise((resolve,reject)=>{ const script = document.createElement('script'); script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'; script.onload = resolve; script.onerror = ()=>reject(new Error(t('Verification unavailable'))); document.head.append(script); });
   }
-  open() {
-    const ws = new WebSocket(wsBase() + this.path);
-    this.ws = ws;
-    ws.onmessage = (e) => {
+  const box = $('#challenge'); box.showModal();
+  return new Promise((resolve,reject)=>{
+    let widget;
+    const done = (value,error)=>{ if (widget !== undefined) turnstile.remove(widget); box.close(); box.oncancel = null; error ? reject(error) : resolve(value); };
+    box.oncancel = ()=>done(null,new Error(t('Cancelled')));
+    widget = turnstile.render($('#challengeWidget'),{ sitekey:S.config.turnstile, action, callback:v=>done(v), 'error-callback':()=>done(null,new Error(t('Verification failed'))), 'expired-callback':()=>done(null,new Error(t('Verification expired'))) });
+  });
+}
+function persist() {
+  if (!S.priv) return Promise.resolve();
+  const state = { address:S.me.address, names:S.names, convs:[...S.convs.values()].filter(c=>c.offline).map(c=>c.export()) };
+  const key = S.vault;
+  const namesKey = kdf(unhex(S.priv),enc.encode(S.me.address),'local-aliases');
+  S.save = S.save.catch(()=>{}).then(async()=>{
+    if (key) await saveState(key,state);
+    localStorage.setItem('keychat.v2.aliases.'+state.address,JSON.stringify(await encrypt(namesKey,JSON.stringify(state.names),'aliases/'+state.address)));
+  }); return S.save;
+}
+async function acquireIdentity(address) {
+  if (!navigator.locks) return;
+  let entered; const ready = new Promise((resolve,reject)=>{ entered = { resolve,reject }; });
+  navigator.locks.request('keychat-v2-'+address,{ ifAvailable:true },async lock=>{
+    if (!lock) { entered.reject(new Error(t('This identity is already open in another tab'))); return; }
+    entered.resolve(); await new Promise(resolve=>S.lock = resolve);
+  }).catch(entered.reject); await ready;
+}
+async function login(priv,key = null) {
+  priv = normalizePriv(priv); const me = accountOf(priv); await acquireIdentity(me.address);
+  let saved;
+  try { saved = key ? await loadState(key) : null; if (saved && saved.address !== me.address) throw new Error('Vault identity mismatch'); }
+  catch (error) { S.lock?.(); S.lock = null; throw error; }
+  S.priv = priv; S.me = me; S.vault = key;
+  $('#privInput').value = ''; $('#localPassword').value = ''; $('#login').hidden = true; $('#app').hidden = false;
+  $('#meAddr').textContent = me.address; $('#meAvatar').replaceChildren(avatar(me.address));
+  S.names = saved?.names || {};
+  if (!saved) {
+    const aliases = localStorage.getItem('keychat.v2.aliases.'+me.address);
+    if (aliases) try { const d = JSON.parse(aliases); S.names = JSON.parse(await decrypt(kdf(unhex(priv),enc.encode(me.address),'local-aliases'),d.iv,d.ct,'aliases/'+me.address)); } catch {}
+  }
+  connectInbox();
+  for (const data of saved?.convs || []) { const c = Conv.restore(data); S.convs.set(c.id,c); c.connect(); }
+  S.active = S.convs.keys().next().value || null;
+  if (S.active) document.body.classList.add('chatting');
+  render();
+}
+async function logout() {
+  await persist(); calls.close();
+  for (const c of S.convs.values()) c.sock?.close(); S.inbox?.close();
+  for (const d of document.querySelectorAll('dialog[open]')) d.close();
+  S.convs.clear(); S.inbox = null; S.priv = null; S.me = null; S.vault = null; S.active = null; S.names = {}; S.ens.clear(); S.invites.clear(); S.lock?.(); S.lock = null;
+  $('#invites').replaceChildren(); $('#messages').replaceChildren(); $('#privateBackup').textContent = ''; $('#app').hidden = true; $('#login').hidden = false;
+  document.body.classList.remove('chatting'); renderVault();
+}
+class Socket {
+  constructor(path,hello,handler,needsHuman = false) { Object.assign(this,{path,hello,handler,needsHuman}); this.closed = false; this.retry = 0; this.pending = new Map(); this.open().catch(report); }
+  async open() {
+    if (this.closed || !S.me) return;
+    const token = this.needsHuman ? await human('room') : '';
+    if (this.closed || !S.me) return;
+    const ws = this.ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://')+location.host+this.path+(token ? '?token='+encodeURIComponent(token) : ''));
+    ws.onmessage = e=>{
       let d; try { d = JSON.parse(e.data); } catch { return; }
       if (d.t === 'challenge') {
-        // 对服务器给的一次性随机数签名（核对网域，避免被别的网站骗签）
-        if (d.host !== location.host) { ws.close(); return; }
-        ws.send(JSON.stringify({ t: 'auth', address: S.me.address, sig: signPersonal(loginMessage(d.host, d.channel, d.nonce), S.priv) }));
-        return;
+        const expected = this.path.includes('/room/') ? 'room:'+this.path.split('/')[4] : 'inbox:'+S.me.address;
+        if (d.v !== 2 || d.host !== location.host || d.channel !== expected || !/^[0-9a-f]{64}$/.test(d.nonce)) return this.close();
+        const hello = this.hello();
+        ws.send(JSON.stringify({ t:'auth',address:S.me.address,hello,helloSig:signPersonal(helloMessage(location.host,expected,hello),S.priv),sig:signPersonal(loginMessage(location.host,expected,d.nonce,hello),S.priv) })); return;
       }
       if (d.t === 'ready') this.retry = 0;
-      this.h.onData(d);
+      if (d.t === 'service') { const p = this.pending.get(d.id); if (p) { clearTimeout(p.timer); this.pending.delete(d.id); d.error ? p.reject(new Error(d.error)) : p.resolve(d.result); } return; }
+      if (d.fatal) this.closed = true;
+      this.handler(d);
     };
-    ws.onopen = () => this.h.onState && this.h.onState('connecting');
-    ws.onclose = () => {
-      this.h.onState && this.h.onState('offline');
-      if (this.closed) return;
-      const wait = Math.min(15000, 800 * Math.pow(2, this.retry++));
-      setTimeout(() => !this.closed && this.open(), wait);
+    ws.onclose = ()=>{
+      this.handler({ t:'disconnected' });
+      for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(new Error(t('Disconnected'))); } this.pending.clear();
+      if (!this.closed) this.timer = setTimeout(()=>this.open().catch(report),Math.min(30000,1000*2**this.retry++));
     };
   }
-  send(obj) { if (this.ws && this.ws.readyState === 1) { this.ws.send(JSON.stringify(obj)); return true; } return false; }
-  close() { this.closed = true; try { this.ws.close(); } catch { /* 已关闭 */ } }
+  send(d) { if (this.ws?.readyState !== 1) throw new Error(t('Disconnected')); this.ws.send(JSON.stringify(d)); }
+  request(op,body = {}) { const id = randomId(); return new Promise((resolve,reject)=>{ const timer = setTimeout(()=>{ this.pending.delete(id); reject(new Error(t('Request timed out'))); },15000); this.pending.set(id,{resolve,reject,timer}); try { this.send({ t:'service',id,op,...body }); } catch(e) { clearTimeout(timer); this.pending.delete(id); reject(e); } }); }
+  close() { this.closed = true; clearTimeout(this.timer); this.ws?.close(); }
 }
-
-/* ========================= 会话 ========================= */
+const context = (room,p)=>canonical({ host:location.host, room, id:p.id, from:p.from,to:p.to,sid:p.sid,ts:p.ts,kind:p.kind });
 class Conv {
-  constructor(o) {
-    Object.assign(this, o);       // id, kind('room'|'dm'), title, roomId, peer, key
-    this.msgs = [];
-    this.members = new Map();     // address → pubkey
-    this.unread = 0;
-    this.state = 'connecting';
-    this.sock = new Socket('/api/room/' + this.roomId + '/ws', {
-      onData: (d) => this.onData(d),
-      onState: (s) => { if (s === 'offline') { this.state = 'offline'; render(); } }
-    });
+  constructor(options) {
+    Object.assign(this,options); this.id = this.kind+':'+this.roomId;
+    this.local = { ...keypair(),session:randomId() }; this.members = new Map(); this.receivers = new Map(); this.generations = new Map(); this.seen = new Set(); this.banned = new Set();
+    this.pendingPayloads = new Map(); this.retryPayloads = []; this.revision = 0;
+    this.msgs = []; this.unread = 0; this.online = false; this.generation = 0; this.ratchet = null; this.sender = null; this.tail = Promise.resolve(); this.typing = new Map();
+  }
+  hello() { return { epk:this.local.pub,session:this.local.session,kind:this.kind,offline:!!this.offline,maxMembers:this.maxMembers || 32,peers:this.kind === 'dm' ? [S.me.address,this.peer].sort() : [] }; }
+  connect() { this.sock = new Socket('/api/v2/room/'+this.roomId+'/ws',()=>this.hello(),d=>this.queue(()=>this.onData(d)).catch(report),true); }
+  queue(fn) { const p = this.tail.then(fn); this.tail = p.catch(()=>{}); return p; }
+  export() { return { kind:this.kind,title:this.title,roomId:this.roomId,peer:this.peer || null,offline:this.offline,maxMembers:this.maxMembers,root:this.root && hex(this.root),local:this.local,members:[...this.members],receivers:[...this.receivers].map(([k,v])=>[k,v.export()]),generations:[...this.generations],sender:this.sender?.export(),generation:this.generation,ratchet:this.ratchet?.export(),peerSession:this.peerSession,seen:[...this.seen].slice(-1500),banned:[...this.banned],owner:this.owner }; }
+  static restore(o) { const c = new Conv(o); c.root = o.root ? unhex(o.root) : null; c.local = o.local; c.members = new Map(o.members); c.receivers = new Map(o.receivers.map(([k,v])=>[k,SenderChain.restore(v)])); c.generations = new Map(o.generations); c.seen = new Set(o.seen); c.banned = new Set(o.banned); c.sender = o.sender ? SenderChain.restore(o.sender) : null; c.ratchet = o.ratchet ? DoubleRatchet.restore(o.ratchet) : null; return c; }
+  member(m) {
+    if (!isAddress(m.address) || addressFromPub(m.pubkey) !== m.address || this.banned.has(m.address)) return false;
+    if (this.kind === 'dm' && ![S.me.address,this.peer].includes(m.address)) return false;
+    const h = m.hello;
+    if (h.kind !== this.kind || h.offline !== this.offline || recoverPersonal(helloMessage(location.host,'room:'+this.roomId,h),m.helloSig).address !== m.address) return false;
+    if (this.kind === 'dm' && canonical(h.peers) !== canonical([S.me.address,this.peer].sort())) return false;
+    const changed = this.members.get(m.address)?.hello.session !== h.session;
+    this.members.set(m.address,{ ...m, online:m.online !== false }); return changed;
   }
   async onData(d) {
     if (d.t === 'ready') {
-      this.state = 'online';
-      this.members.clear();
-      for (const m of d.members) this.addMember(m.address, m.pubkey);
-      await this.ensureDMKey();
-      render();
-    } else if (d.t === 'join') {
-      if (!this.members.has(d.address)) this.sys(short(d.address) + ' 进来了');
-      this.addMember(d.address, d.pubkey);
-      await this.ensureDMKey();
-      render();
-    } else if (d.t === 'leave') {
-      this.members.delete(d.address);
-      this.sys(short(d.address) + ' 离开了');
-      render();
-    } else if (d.t === 'msg') {
-      await this.onMsg(d);
-    } else if (d.t === 'error') {
-      this.sys('服务器：' + d.error);
-      render();
-    }
-  }
-  addMember(address, pubkey) {
-    // 自己核对：公钥算出来的地址必须等于声称的地址（服务器无法掉包）
-    try { if (addressFromPub(pubkey) !== address) return; } catch { return; }
-    this.members.set(address, pubkey);
-  }
-  async ensureDMKey() {
-    if (this.kind !== 'dm' || this.key) return;
-    const pub = this.members.get(this.peer);
-    if (!pub) return;
-    this.key = await dmKey(S.priv, pub, this.roomId);
-    this.peerPub = pub;
-    this.sys('已和对方建立端到端加密（密钥由双方私钥协商，服务器无法解密）');
-  }
-  async onMsg(d) {
-    // 1. 验证签名：发送者真的是 from
-    let ok = false;
-    try { ok = recoverPersonal(msgMessage(this.roomId, d.ts, d.iv, d.ct), d.sig).address === d.from; } catch { ok = false; }
-    if (!ok) return;
-    // 2. 解密
-    if (!this.key) { this.push({ from: d.from, ts: d.ts, text: '（无法解密：还没有和对方建立密钥）', bad: true }); return; }
-    let text;
-    try { text = await decrypt(this.key, d.iv, d.ct, this.roomId); } catch { this.push({ from: d.from, ts: d.ts, text: '（无法解密：密码不同？）', bad: true }); return; }
-    this.push({ from: d.from, ts: d.ts, text, verified: true });
-  }
-  push(m) {
-    this.msgs.push(m);
-    if (this.msgs.length > 500) this.msgs.shift();   // 内存里最多保留 500 则
-    if (S.active !== this.id && m.from !== (S.me && S.me.address)) this.unread++;
+      if (!d.config || d.config.offline !== this.offline || this.owner && this.owner !== d.config.owner) throw new Error(t('Room policy changed'));
+      this.revision = d.config.revision; this.owner = d.config.owner; d.config.banned.forEach(x=>this.banned.add(x)); this.online = true;
+      const previous = canonical([...this.members].map(([a,m])=>[a,m.hello.session]).sort());
+      this.members.clear(); for (const m of d.members) this.member(m);
+      const changed = previous !== canonical([...this.members].map(([a,m])=>[a,m.hello.session]).sort());
+      if (this.kind === 'dm') await this.ensureDM(); else if (changed || !this.sender) await this.rotate();
+      await persist();
+    } else if (d.t === 'join') { this.revision = d.revision; const changed = this.member(d.member); if (changed) { if (this.kind === 'dm') await this.ensureDM(); else await this.rotate(); } }
+    else if (d.t === 'leave') { this.revision = d.revision; if (d.address === S.me.address) { this.online = false; this.sock.close(); } if (this.members.delete(d.address)) { if (this.kind === 'room') await this.rotate(); } }
+    else if (d.t === 'presence') { const m = this.members.get(d.address); if (m) m.online = d.online; }
+    else if (d.t === 'packet') await this.receive(d,false);
+    else if (d.t === 'history' && this.offline && d.expires > Date.now()) await this.receive(d.packet,true);
+    else if (d.t === 'disconnected') this.online = false;
+    else if (d.t === 'error') { const payload = this.pendingPayloads.get(d.id); this.pendingPayloads.delete(d.id); if (d.error === 'Membership changed' && payload) { this.msgs = this.msgs.filter(m=>m.id !== d.id); if (this.revision === d.revision) await this.sendInternal(payload); else this.retryPayloads.push(payload); } else { toast(t(d.error)); if (d.fatal) this.online = false; const m = this.msgs.find(m=>m.id === d.id); if (m) { m.pending = false; m.failed = true; } } }
+    else if (d.t === 'sent') { this.pendingPayloads.delete(d.id); const m = this.msgs.find(x=>x.id === d.id); if (m) m.pending = false; }
+    if (['ready','join','leave'].includes(d.t) && this.online) for (const payload of this.retryPayloads.splice(0)) await this.sendInternal(payload);
     render();
-    if (document.hidden && m.from !== S.me.address) notifyTitle();
   }
-  sys(text) { this.msgs.push({ sys: true, text, ts: Date.now() }); }
-  async send(text) {
-    if (!this.key) { this.sys('对方还没上线，暂时无法建立加密，消息没有送出。'); render(); return false; }
-    if (text.length > LIMITS.maxPlain) { this.sys('消息太长了'); render(); return false; }
-    const { iv, ct } = await encrypt(this.key, text, this.roomId);
-    const ts = Date.now();
-    const sig = signPersonal(msgMessage(this.roomId, ts, iv, ct), S.priv);
-    if (!this.sock.send({ t: 'msg', iv, ct, ts, sig })) { this.sys('连线中断，消息没有送出'); render(); return false; }
-    return true;
+  async ensureDM() {
+    const peer = this.members.get(this.peer); if (!peer) return;
+    this.peerPub = peer.pubkey;
+    if (this.peerSession === peer.hello.session && this.ratchet) return;
+    if (!this.local.priv) { this.local = { ...keypair(), session:randomId() }; this.ratchet = null; this.online = false; this.sock.close(); await persist(); this.connect(); return; }
+    this.peerSession = peer.hello.session; this.helloReplied = false;
+    const initiator = S.me.address.toLowerCase() < this.peer.toLowerCase();
+    this.ratchet = new DoubleRatchet(pairKey(this.local,peer.hello,this.roomId),this.local,peer.hello.epk,initiator);
+    await persist();
+    if (initiator) await this.sendInternal({ type:'hello' });
   }
-  close() { this.sock.close(); }
-}
-
-async function openRoom(name, password) {
-  name = name.trim().slice(0, 64);
-  if (!name) return;
-  const roomId = roomIdOf(name, password);
-  const id = 'room:' + roomId;
-  if (!S.convs.has(id)) {
-    const key = await roomKey(name, password);
-    const c = new Conv({ id, kind: 'room', title: name, locked: !!password, roomId, key });
-    c.sys(password ? '私密房间：消息用「房间名 + 密码」加密，只有知道密码的人能解开。' : '公开房间：知道房间名的人都能加入并解开消息。要隐私请加上密码。');
-    S.convs.set(id, c);
+  packet(kind,to = null) { return { v:2,t:'packet',id:randomId(),from:S.me.address,to,ts:Date.now(),sid:this.local.session,kind }; }
+  async transmit(p,body) {
+    Object.assign(p,body); p.sig = signPersonal(packetMessage(location.host,this.roomId,p),S.priv);
+    this.seen.add(p.id); this.trimSeen(); await persist(); this.sock.send(p); return p;
   }
-  activate(id);
-  if (!password) history.replaceState(null, '', '#' + encodeURIComponent(name));
-}
-
-async function openDM(peer, silent) {
-  peer = toChecksum(peer);
-  if (peer === S.me.address) { toast('不能和自己私聊'); return; }
-  const roomId = dmRoomIdOf(S.me.address, peer);
-  const id = 'dm:' + roomId;
-  if (!S.convs.has(id)) {
-    const c = new Conv({ id, kind: 'dm', title: peer, peer, roomId, key: null });
-    c.sys('一对一私聊：对方上线后会自动用双方私钥协商出加密密钥。');
-    S.convs.set(id, c);
-    if (!silent) invite(peer, c);
-  }
-  activate(id);
-}
-
-/** 通知对方：签名后送到对方的收件箱（对方不在线就丢弃） */
-async function invite(peer, conv) {
-  const ts = Date.now();
-  const sig = signPersonal(inviteMessage(S.me.address, peer, ts), S.priv);
-  try {
-    const r = await fetch('/api/inbox/' + peer + '/ping', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ from: S.me.address, to: peer, ts, sig }) });
-    const j = await r.json();
-    conv.sys(j.delivered ? '已通知对方。' : '对方目前不在线（不在线的人收不到通知，也不会留言）。');
-  } catch { conv.sys('通知送不出去。'); }
-  render();
-}
-
-function activate(id) {
-  S.active = id;
-  const c = S.convs.get(id);
-  if (c) c.unread = 0;
-  renderAll();
-  $('#text').focus();
-  document.body.classList.add('chatting');
-}
-
-function closeConv(id) {
-  const c = S.convs.get(id);
-  if (!c) return;
-  c.close();
-  S.convs.delete(id);
-  if (S.active === id) S.active = S.convs.size ? [...S.convs.keys()][0] : null;
-  renderAll();
-}
-
-/* ========================= 收件箱 ========================= */
-function connectInbox() {
-  S.inbox = new Socket('/api/inbox/' + S.me.address + '/ws', {
-    onData: (d) => {
-      if (d.t !== 'invite') return;
-      let ok = false;
-      try { ok = recoverPersonal(inviteMessage(d.from, S.me.address, d.ts), d.sig).address === d.from; } catch { ok = false; }
-      if (!ok) return;
-      showInvite(d.from);
+  trimSeen() { while (this.seen.size > 1500) this.seen.delete(this.seen.values().next().value); }
+  async rotate() {
+    if (!this.online || this.banned.has(S.me.address)) return;
+    const chain = random(32), epoch = randomId(); this.generation++;
+    this.sender = new SenderChain(chain,epoch);
+    for (const m of this.members.values()) {
+      if (m.address === S.me.address || this.banned.has(m.address)) continue;
+      const p = this.packet('key',m.address), header = { epoch,generation:this.generation,recipientSession:m.hello.session };
+      const key = pairKey(this.local,m.hello,this.roomId,this.root);
+      const body = await encrypt(key,JSON.stringify({ key:hex(chain),epoch }),context(this.roomId,p)+canonical(header)); key.fill(0);
+      await this.transmit(p,{ header,...body });
     }
+    await persist();
+  }
+  async receive(p,history) {
+    if (!validPacket(p) || p.to && p.to !== S.me.address || this.banned.has(p.from)) return;
+    if (!fresh(p.ts) && !(history && this.offline && p.ts <= Date.now()+LIMITS.maxSkewMs && Date.now()-p.ts <= LIMITS.ttl)) return;
+    if (recoverPersonal(packetMessage(location.host,this.roomId,p),p.sig).address !== p.from) return;
+    if (this.kind === 'dm' && p.from !== this.peer && p.from !== S.me.address) return;
+    if (this.seen.has(p.id)) { this.sock.send({ t:'ack',id:p.id }); return; }
+    const ctx = context(this.roomId,p); let payload;
+    if (p.kind === 'control') {
+      if (p.header.action === 'kick' && p.from === this.owner && isAddress(p.header.target)) {
+        this.banned.add(p.header.target); this.members.delete(p.header.target); if (p.header.target === S.me.address) { this.online = false; this.sock.close(); } else if (this.kind === 'room') await this.rotate();
+      }
+      return;
+    }
+    if (p.kind === 'key' && this.kind === 'room') {
+      const member = this.members.get(p.from);
+      if (!member || p.sid !== member.hello.session || p.header.recipientSession !== this.local.session) return;
+      const gen = p.header.generation, label = p.from+':'+p.sid;
+      if (!Number.isSafeInteger(gen) || gen <= (this.generations.get(label) || 0)) return;
+      const key = pairKey(this.local,member.hello,this.roomId,this.root);
+      payload = JSON.parse(await decrypt(key,p.iv,p.ct,ctx+canonical(p.header))); key.fill(0);
+      if (!/^[0-9a-f]{64}$/.test(payload.key) || payload.epoch !== p.header.epoch) return;
+      this.receivers.set(label+':'+payload.epoch,new SenderChain(unhex(payload.key),payload.epoch)); this.generations.set(label,gen);
+      while (this.receivers.size > 128) this.receivers.delete(this.receivers.keys().next().value);
+    } else if (p.kind === 'group' && this.kind === 'room') {
+      const chain = this.receivers.get(p.from+':'+p.sid+':'+p.header.epoch);
+      if (!chain) { toast(t('Missing session key; ask the sender to reconnect')); return; }
+      payload = JSON.parse(await chain.receive(p,ctx));
+    } else if (p.kind === 'dm' && this.kind === 'dm' && p.sid === this.peerSession && this.ratchet) payload = JSON.parse(await this.ratchet.receive(p,ctx));
+    else return;
+    this.seen.add(p.id); this.trimSeen(); await persist(); this.sock.send({ t:'ack',id:p.id });
+    if (p.kind === 'key') return;
+    if (payload.type === 'hello') { this.local.priv = null; await persist(); if (this.ratchet?.cks && !this.helloReplied) { this.helloReplied = true; await this.sendInternal({ type:'hello-ack' }); } return; }
+    if (payload.type === 'hello-ack') { this.local.priv = null; await persist(); return; }
+    await this.displayPayload(p,payload,history);
+  }
+  async displayPayload(p,payload,history = false) {
+    if (payload.type === 'typing') { if (!history) { this.typing.set(p.from,Date.now()+4000); setTimeout(render,4100); } return; }
+    if (payload.type === 'reaction') { if (typeof payload.emoji !== 'string' || payload.emoji.length > 16) return; const msg = this.msgs.find(m=>m.id === payload.target); if (msg) { msg.reactions ||= {}; msg.reactions[p.from] = payload.emoji; } return; }
+    if (payload.type === 'call') { if (!history) calls.receive(this,payload).catch(report); return; }
+    if (!['text','file'].includes(payload.type)) return;
+    if (payload.type === 'text' && (typeof payload.text !== 'string' || enc.encode(payload.text).length > LIMITS.maxPlain)) return;
+    this.msgs.push({ ...payload,from:p.from,id:p.id,ts:p.ts,pending:p.from === S.me.address });
+    if (this.msgs.length > 500) this.msgs.shift();
+    if (S.active !== this.id && p.from !== S.me.address) this.unread++;
+    if (p.from !== S.me.address && payload.text?.toLowerCase().includes('@'+S.me.address.toLowerCase())) toast(t('You were mentioned')+' · '+this.title);
+    if (document.hidden && p.from !== S.me.address) document.title = '● KeyChat';
+  }
+  async sendInternal(payload) {
+    if (!this.online) throw new Error(t('Disconnected'));
+    const text = JSON.stringify(payload); if (enc.encode(text).length > LIMITS.maxPlain+2048) throw new Error(t('Message too long'));
+    const p = this.packet(this.kind === 'dm' ? 'dm' : 'group',this.kind === 'dm' ? this.peer : null);
+    const chain = this.kind === 'dm' ? this.ratchet : this.sender;
+    if (!chain || this.kind === 'dm' && !chain.cks) throw new Error(t('Waiting for the other person'));
+    const encrypted = await chain.send(text,context(this.roomId,p),{ revision:this.revision }); this.pendingPayloads.set(p.id,payload); await this.transmit(p,encrypted);
+    if (['text','file','reaction'].includes(payload.type)) await this.displayPayload(p,payload); render(); return true;
+  }
+  sendPayload(payload) { return this.queue(()=>this.sendInternal(payload)); }
+  async control(action,target = null) {
+    return this.queue(async()=>{ const p = this.packet('control'); const header = { action,target }; const body = await encrypt(random(32),'{}',context(this.roomId,p)+canonical(header)); await this.transmit(p,{ header,...body }); });
+  }
+}
+async function openRoom() {
+  if ($('#roomOffline').checked && !S.vault) throw new Error(t('Save your identity in a vault before enabling offline delivery'));
+  const name = $('#roomName').value.trim(); const { roomId,root } = await roomSecrets(name,$('#roomPass').value);
+  const id = 'room:'+roomId;
+  if (!S.convs.has(id)) { const c = new Conv({ kind:'room',roomId,root,title:name,offline:$('#roomOffline').checked,maxMembers:Number($('#roomLimit').value) }); S.convs.set(id,c); await persist(); c.connect(); }
+  $('#roomPass').value = ''; activate(id); $('#roomDialog').close();
+}
+async function openDM(peer,offline = false,sendInvite = true) {
+  if (!isAddress(peer)) peer = await resolveENS(peer);
+  peer = toChecksum(peer); if (peer === S.me.address) throw new Error(t('Choose another identity'));
+  if (offline && !S.vault) throw new Error(t('Save your identity in a vault before enabling offline delivery'));
+  const roomId = dmRoomIdOf(S.me.address,peer),id = 'dm:'+roomId;
+  if (!S.convs.has(id)) { const c = new Conv({ kind:'dm',roomId,peer,title:peer,offline,maxMembers:2 }); S.convs.set(id,c); await persist(); c.connect(); if (sendInvite) await invite(c); }
+  activate(id); $('#dmDialog').close();
+}
+async function invite(c) {
+  const body = { id:randomId(),from:S.me.address,to:c.peer,ts:Date.now(),offline:c.offline };
+  const sig = signPersonal(inviteMessage(location.host,body),S.priv), token = await human('invite');
+  const r = await fetch('/api/v2/inbox/'+c.peer+'/ping',{ method:'POST',headers:{ 'Content-Type':'application/json','X-Turnstile-Token':token },body:JSON.stringify({ ...body,sig }) });
+  const result = await r.json(); if (!r.ok) throw new Error(result.error);
+  toast(result.delivered ? t('Invitation delivered') : result.pushed ? t('Private notification sent') : t('Recipient offline; notifications are not enabled'));
+}
+function connectInbox() {
+  const local = keypair(), session = randomId();
+  S.inbox = new Socket('/api/v2/inbox/'+S.me.address+'/ws',()=>({ epk:local.pub,session,kind:'inbox',offline:false }),d=>{
+    if (d.t !== 'invite' || S.invites.has(d.id)) return;
+    const { t:ignore, sig, history,...body } = d;
+    if (!fresh(body.ts) && !(history && Date.now()-body.ts < LIMITS.ttl && body.ts <= Date.now())) return;
+    try { if (body.to !== S.me.address || recoverPersonal(inviteMessage(location.host,body),sig).address !== body.from) return; } catch { return; }
+    S.invites.add(d.id);
+    const box = el('div','invite'); box.append(avatar(body.from),el('span','',nameOf(body.from)+' · '+t('Private invitation')+(body.offline ? ' · 24h' : '')));
+    const yes = el('button','primary',t('Accept')), no = el('button','quiet',t('Dismiss'));
+    yes.onclick = run(async()=>{ await openDM(body.from,!!body.offline,false); box.remove(); }); no.onclick = ()=>box.remove(); box.append(yes,no); $('#invites').append(box);
   });
 }
-
-function showInvite(from) {
-  const id = 'dm:' + dmRoomIdOf(S.me.address, from);
-  if (S.convs.has(id)) { toast(short(from) + ' 也打开了和你的私聊'); return; }
-  const box = el('div', 'invite');
-  const img = el('img'); img.src = identicon(from); img.alt = '';
-  box.append(img, el('span', null, short(from) + ' 想和你私聊'));
-  const yes = el('button', 'btn small', '接受');
-  const no = el('button', 'btn small ghost', '忽略');
-  yes.onclick = () => { box.remove(); openDM(from, true); };
-  no.onclick = () => box.remove();
-  box.append(yes, no);
-  $('#invites').append(box);
-  notifyTitle();
-}
-
-/* ========================= 画面 ========================= */
-let renderQueued = false;
-function render() {
-  if (renderQueued) return;
-  renderQueued = true;
-  requestAnimationFrame(() => { renderQueued = false; renderAll(); });
-}
-
-function renderAll() {
+function activate(id) { S.active = id; const c = S.convs.get(id); if (c) c.unread = 0; document.body.classList.add('chatting'); render(); $('#text').focus(); }
+let queued = false;
+function render() { if (queued) return; queued = true; requestAnimationFrame(()=>{ queued = false; draw(); }); }
+function draw() {
   if (!S.me) return;
-  // 会话列表
-  const list = $('#convs');
-  list.textContent = '';
+  const list = $('#convs'); list.replaceChildren(); const search = $('#search').value.toLowerCase();
   for (const c of S.convs.values()) {
-    const item = el('button', 'conv' + (c.id === S.active ? ' active' : ''));
-    const img = el('img'); img.alt = ''; img.src = c.kind === 'dm' ? identicon(c.peer) : identicon(c.roomId);
-    const t = el('span', 'ctitle', c.kind === 'dm' ? (S.names.get(c.peer) || short(c.peer)) : '#' + c.title);
-    item.append(img, t);
-    if (c.locked) item.append(el('span', 'tag', '密码'));
-    if (c.kind === 'dm') item.append(el('span', 'tag', '私聊'));
-    if (c.unread) item.append(el('span', 'badge', String(c.unread)));
-    item.onclick = () => activate(c.id);
-    list.append(item);
+    const title = c.kind === 'dm' ? nameOf(c.peer) : c.title;
+    if (!title.toLowerCase().includes(search)) continue;
+    const button = el('button','conversation'+(c.id === S.active ? ' selected' : '')); button.append(avatar(c.peer || c.roomId));
+    const info = el('span','conversation-info'); info.append(el('strong','',title),el('small','',c.msgs.at(-1)?.text?.slice(0,45) || (c.offline ? t('Offline delivery · 24h') : t('Live only')))); button.append(info);
+    if (c.unread) button.append(el('span','badge',String(c.unread))); button.onclick = ()=>activate(c.id); list.append(button);
   }
-  // 聊天区
-  const c = S.convs.get(S.active);
-  $('#empty').hidden = !!c;
-  $('#chat').hidden = !c;
-  if (!c) return;
-  $('#chatTitle').textContent = c.kind === 'dm' ? c.peer : '#' + c.title;
-  const status = c.state !== 'online' ? '连线中…' : c.kind === 'dm' ? (c.key ? '端到端加密 · 对方' + (c.members.has(c.peer) ? '在线' : '离线') : '等待对方上线') : `端到端加密 · ${c.members.size} 人在线`;
-  $('#chatStatus').textContent = status;
-  $('#chatStatus').className = 'status ' + (c.key && c.state === 'online' ? 'ok' : 'wait');
-  // 消息
-  const box = $('#msgs');
-  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
-  box.textContent = '';
+  const c = S.convs.get(S.active); $('#empty').hidden = !!c; $('#chat').hidden = !c; if (!c) return;
+  $('#chatTitle').textContent = c.kind === 'dm' ? nameOf(c.peer) : c.title;
+  const ready = c.kind === 'dm' ? !!c.ratchet?.cks : !!c.sender;
+  $('#chatStatus').textContent = !c.online ? t('Connecting…') : !ready ? t('Waiting for the other person') : t('End-to-end encrypted')+' · '+(c.offline ? '24h' : t('Live only'));
+  $('#send').disabled = !(ready && c.online); $('#attach').disabled = !(ready && c.online && S.config.files);
+  for (const id of ['audioCall','videoCall','safety','nickname','inviteAgain']) $('#'+id).hidden = c.kind !== 'dm';
+  $('#audioCall').disabled = $('#videoCall').disabled = !(ready && c.online);
+  const box = $('#messages'), bottom = box.scrollHeight-box.scrollTop-box.clientHeight < 80; box.replaceChildren();
+  if (!c.msgs.length) { const note = el('div','conversation-start'); note.append(el('span','shield','◇'),el('h3','',t('Your conversation stays yours')),el('p','',c.offline ? t('Encrypted delivery for 24 hours. Keys stay on your device.') : t('Messages are relayed live. Nothing is queued on the server.'))); box.append(note); }
   for (const m of c.msgs) {
-    if (m.sys) { box.append(el('div', 'sys', m.text)); continue; }
-    const mine = m.from === S.me.address;
-    const row = el('div', 'msg' + (mine ? ' mine' : '') + (m.bad ? ' bad' : ''));
-    const img = el('img', 'avatar'); img.src = identicon(m.from); img.alt = '';
-    img.title = m.from;
-    img.onclick = () => { if (!mine) openDM(m.from); };
-    const body = el('div', 'body');
-    const head = el('div', 'head');
-    head.append(el('b', null, mine ? '我' : (S.names.get(m.from) || short(m.from))), el('time', null, new Date(m.ts).toLocaleTimeString()));
-    if (m.verified) { const v = el('span', 'verified', '签名已验证'); v.title = '这则消息由 ' + m.from + ' 的私钥签名'; head.append(v); }
-    body.append(head, el('div', 'text', m.text));
-    row.append(img, body);
-    box.append(row);
+    const mine = m.from === S.me.address, row = el('article','message'+(mine ? ' mine' : ''));
+    if (!mine) row.append(avatar(m.from)); const body = el('div','message-body');
+    if (!mine && c.kind === 'room') body.append(el('small','sender',nameOf(m.from)));
+    const bubble = el('div','bubble');
+    if (m.type === 'file') { const b = el('button','file-card','↧ '+m.name+' · '+Math.ceil(m.size/1024)+' KB'); b.onclick = run(()=>downloadFile(m)); bubble.append(b,el('small','',t('Encrypted attachment · expires in 24h'))); }
+    else {
+      bubble.innerHTML = DOMPurify.sanitize(marked.parse(m.text || '',{ breaks:true, async:false }),{ ALLOWED_TAGS:['p','br','strong','em','del','code','pre','blockquote','ul','ol','li','a'], ALLOWED_ATTR:['href','title'] });
+      for (const a of bubble.querySelectorAll('a')) { if (!/^https?:\/\//i.test(a.getAttribute('href') || '')) a.removeAttribute('href'); a.target = '_blank'; a.rel = 'noopener noreferrer'; }
+    }
+    const meta = el('div','message-meta',new Date(m.ts).toLocaleTimeString([],{ hour:'2-digit',minute:'2-digit' })+' · '+(m.failed ? t('Not delivered') : mine && m.pending ? t('Sending…') : t('Verified')));
+    const react = el('button','react-button','♡'); react.title = t('React'); react.onclick = run(()=>c.sendPayload({ type:'reaction',target:m.id,emoji:'❤️' })); meta.append(react);
+    if (m.reactions) meta.append(el('span','reactions',Object.values(m.reactions).join(' ')));
+    body.append(bubble,meta); row.append(body); box.append(row);
   }
-  if (atBottom) box.scrollTop = box.scrollHeight;
-  // 成员
-  const mem = $('#members');
-  mem.textContent = '';
-  for (const addr of c.members.keys()) {
-    const it = el('button', 'member');
-    const img = el('img'); img.src = identicon(addr); img.alt = '';
-    it.append(img, el('span', null, addr === S.me.address ? short(addr) + '（我）' : short(addr)));
-    it.title = addr;
-    if (addr !== S.me.address) it.onclick = () => openDM(addr);
-    mem.append(it);
+  if (bottom) box.scrollTop = box.scrollHeight;
+  $('#typing').textContent = [...c.typing].filter(([,until])=>until > Date.now()).map(([a])=>nameOf(a)).join(', ')+( [...c.typing.values()].some(x=>x > Date.now()) ? ' '+t('is typing…') : '');
+  $('#membersList').replaceChildren();
+  for (const [a,m] of c.members) {
+    const row = el('div','member-row'); row.append(avatar(a)); const info = el('button','member-name',a === S.me.address ? t('You') : nameOf(a)); info.title = a;
+    info.onclick = run(()=>{ if (a !== S.me.address) return openDM(a); }); row.append(info,el('span','presence'+(m.online ? ' online' : '')));
+    if (c.owner === S.me.address && c.kind === 'room' && a !== S.me.address) { const kick = el('button','quiet',t('Remove')); kick.onclick = run(()=>c.control('kick',a)); row.append(kick); }
+    $('#membersList').append(row);
   }
-  $('#send').disabled = !(c.key && c.state === 'online');
 }
-
-/** 由地址产生对称的小方块头像（不依赖外部服务） */
-const iconCache = new Map();
-function identicon(seed) {
-  if (iconCache.has(seed)) return iconCache.get(seed);
-  const h = seed.toLowerCase().replace(/^0x/, '');
-  const n = (i) => parseInt(h[i % h.length], 16);
-  const cv = document.createElement('canvas');
-  cv.width = cv.height = 40;
-  const g = cv.getContext('2d');
-  g.fillStyle = `hsl(${(n(0) * 16 + n(1)) * 1.4},45%,92%)`;
-  g.fillRect(0, 0, 40, 40);
-  g.fillStyle = `hsl(${(n(2) * 16 + n(3)) * 1.4},65%,45%)`;
-  for (let y = 0; y < 5; y++) for (let x = 0; x < 3; x++) {
-    if (n(4 + y * 3 + x) % 2) { g.fillRect(4 + x * 6.4, 4 + y * 6.4, 6.4, 6.4); g.fillRect(4 + (4 - x) * 6.4, 4 + y * 6.4, 6.4, 6.4); }
-  }
-  const url = cv.toDataURL();
-  iconCache.set(seed, url);
-  return url;
-}
-
-function toast(text) {
-  const t = el('div', 'toast', text);
-  document.body.append(t);
-  setTimeout(() => t.remove(), 2600);
-}
-
-let titleBlink = null;
-function notifyTitle() {
-  if (titleBlink) return;
-  const base = document.title;
-  let on = false;
-  titleBlink = setInterval(() => { document.title = (on = !on) ? '● 新消息' : base; }, 1000);
-  const stop = () => { clearInterval(titleBlink); titleBlink = null; document.title = base; document.removeEventListener('visibilitychange', stop); };
-  document.addEventListener('visibilitychange', stop);
-}
-
-/* ========================= 事件 ========================= */
+function renderVault() { const v = vaultInfo(); $('#unlock').hidden = !v; $('#forget').hidden = !v; $('#unlock').textContent = v?.mode === 'passkey' ? t('Unlock with Passkey') : t('Unlock saved identity'); $('#migrate').hidden = !legacyKey(); }
+const calls = new Calls({ show:(local,remote)=>{ $('#callPanel').hidden = false; $('#localVideo').srcObject = local; if (remote) { $('#remoteVideo').srcObject = remote; $('#remoteVideo').play().catch(()=>{}); } }, end:()=>{ $('#callPanel').hidden = true; $('#localVideo').srcObject = null; $('#remoteVideo').srcObject = null; }, ask:(conv,msg,accept)=>{
+  const box = el('div','invite'); box.append(el('span','',nameOf(conv.peer)+' · '+t(msg.video ? 'Incoming video call' : 'Incoming voice call')));
+  const yes = el('button','primary',t('Accept')),no = el('button','quiet',t('Decline')); yes.onclick = ()=>{ box.remove(); accept(true); }; no.onclick = ()=>{ box.remove(); accept(false); }; box.append(yes,no); $('#invites').append(box); setTimeout(()=>box.remove(),60000);
+} });
 function bind() {
-  $('#genBtn').onclick = () => {
-    const k = newPrivateKey();
-    $('#privInput').value = k;
-    $('#genNote').hidden = false;
-    $('#genAddr').textContent = accountOf(k).address;
-  };
-  $('#loginForm').onsubmit = (e) => {
-    e.preventDefault();
-    try { login($('#privInput').value, $('#remember').checked); } catch (err) { $('#loginErr').textContent = err.message; }
-  };
-  $('#showKey').onclick = () => {
-    const p = $('#privInput');
-    p.type = p.type === 'password' ? 'text' : 'password';
-  };
-  $('#logout').onclick = logout;
-  $('#copyAddr').onclick = () => { navigator.clipboard.writeText(S.me.address); toast('地址已复制'); };
-  $('#backupKey').onclick = () => {
-    const box = $('#keyBox');
-    box.hidden = !box.hidden;
-    box.textContent = box.hidden ? '' : S.priv;
-  };
-  $('#roomForm').onsubmit = (e) => {
-    e.preventDefault();
-    openRoom($('#roomName').value, $('#roomPass').value);
-    $('#roomName').value = ''; $('#roomPass').value = '';
-  };
-  $('#dmForm').onsubmit = (e) => {
-    e.preventDefault();
-    const a = $('#dmAddr').value.trim();
-    if (!isAddress(a)) { toast('请输入 0x 开头的 40 位地址'); return; }
-    openDM(a);
-    $('#dmAddr').value = '';
-  };
-  $('#sendForm').onsubmit = async (e) => {
-    e.preventDefault();
-    const c = S.convs.get(S.active);
-    const t = $('#text');
-    const text = t.value.trim();
-    if (!c || !text) return;
-    if (await c.send(text)) t.value = '';
-    t.focus();
-  };
-  $('#text').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#sendForm').requestSubmit(); }
+  $('#genBtn').onclick = ()=>{ $('#privInput').value = newPrivateKey(); $('#loginHint').textContent = t('Back up this private key before continuing.'); };
+  $('#showKey').onclick = ()=>$('#privInput').type = $('#privInput').type === 'password' ? 'text' : 'password';
+  $('#loginForm').onsubmit = run(async()=>{
+    const priv = normalizePriv($('#privInput').value),mode = $('#saveMode').value;
+    const key = mode === 'memory' ? null : await createVault(priv,mode,$('#localPassword').value);
+    removeLegacy(); await login(priv,key);
   });
-  $('#leave').onclick = () => closeConv(S.active);
-  $('#toggleMembers').onclick = () => document.body.classList.toggle('show-members');
-  $('#back').onclick = () => document.body.classList.remove('chatting');
+  $('#unlock').onclick = run(async()=>{ const {priv,key} = await unlockVault($('#localPassword').value); await login(priv,key); });
+  $('#forget').onclick = ()=>{ $('#forgetDialog').showModal(); };
+  $('#confirmForget').onclick = ()=>{ forgetVault(); $('#forgetDialog').close(); renderVault(); };
+  $('#migrate').onclick = ()=>{ $('#privInput').value = legacyKey() || ''; $('#saveMode').value = 'password'; toast(t('Set a local password and sign in to replace the old plaintext key')); };
+  $('#wallet').onclick = run(async()=>{ const { priv } = await walletLogin(); $('#privInput').value = priv; $('#loginHint').textContent = t('Wallet chat key ready. Choose local protection and sign in.'); });
+  $('#logout').onclick = run(logout); $('#copyAddr').onclick = run(async()=>{ await navigator.clipboard.writeText(S.me.address); toast(t('Address copied')); });
+  $('#backupKey').onclick = ()=>{ $('#backupDialog').showModal(); $('#privateBackup').textContent = S.priv; };
+  $('#backupDialog').addEventListener('close',()=>$('#privateBackup').textContent = '');
+  $('#newRoom').onclick = ()=>$('#roomDialog').showModal(); $('#newDM').onclick = ()=>$('#dmDialog').showModal();
+  $('#roomForm').onsubmit = run(openRoom);
+  $('#dmForm').onsubmit = run(()=>openDM($('#dmAddr').value.trim(),$('#dmOffline').checked));
+  $('#sendForm').onsubmit = run(async()=>{ const text = $('#text').value.trim(),c = S.convs.get(S.active); if (!c || !text) return; if (enc.encode(text).length > LIMITS.maxPlain) throw new Error(t('Message too long')); await c.sendPayload({ type:'text',text }); $('#text').value = ''; $('#text').focus(); });
+  let lastTyped = 0;
+  $('#text').oninput = ()=>{ const c = S.convs.get(S.active); if (c && Date.now()-lastTyped > 3000) { lastTyped = Date.now(); c.sendPayload({ type:'typing' }).catch(()=>{}); } };
+  $('#text').onkeydown = e=>{ if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#sendForm').requestSubmit(); } };
+  $('#emoji').onclick = ()=>{ $('#text').value += ' 😊'; $('#text').focus(); };
+  $('#mention').onclick = ()=>{ $('#membersDialog').showModal(); const c = S.convs.get(S.active); const a = [...c.members.keys()].find(x=>x !== S.me.address); if (a) { $('#text').value += '@'+a+' '; $('#membersDialog').close(); $('#text').focus(); } };
+  $('#attach').onclick = ()=>$('#fileInput').click(); $('#fileInput').onchange = run(async()=>{ const c = S.convs.get(S.active),file = $('#fileInput').files[0]; if (!c || !file) return; toast(t('Encrypting attachment…')); await c.sendPayload(await uploadFile(c,file)); $('#fileInput').value = ''; });
+  $('#members').onclick = ()=>$('#membersDialog').showModal();
+  $('#leave').onclick = run(async()=>{ const c = S.convs.get(S.active); if (!c) return; if (c.online) await c.control('leave'); c.sock.close(); S.convs.delete(c.id); S.active = S.convs.keys().next().value || null; await persist(); render(); });
+  $('#safety').onclick = ()=>{ const c = S.convs.get(S.active); if (!c?.peerPub) return toast(t('Waiting for the other person')); $('#safetyCode').textContent = safetyCode(S.me.pubkey,c.peerPub); $('#safetyPeer').textContent = c.peer; $('#safetyDialog').showModal(); };
+  $('#nickname').onclick = ()=>{ const c = S.convs.get(S.active); $('#aliasInput').value = S.names[c.peer] || ''; $('#aliasDialog').showModal(); };
+  $('#aliasForm').onsubmit = run(async()=>{ const c = S.convs.get(S.active); S.names[c.peer] = $('#aliasInput').value.trim().slice(0,64); await persist(); $('#aliasDialog').close(); render(); });
+  $('#resolveName').onclick = run(async()=>{ const c = S.convs.get(S.active); const name = await lookupENS(c.peer); if (!name) throw new Error(t('No verified ENS name on Ethereum mainnet')); S.ens.set(c.peer,name); render(); });
+  $('#inviteAgain').onclick = run(()=>invite(S.convs.get(S.active)));
+  $('#audioCall').onclick = run(()=>calls.start(S.convs.get(S.active),false)); $('#videoCall').onclick = run(()=>calls.start(S.convs.get(S.active),true)); $('#hangup').onclick = run(()=>calls.hangup());
+  $('#notifications').onclick = run(async()=>{
+    if (!S.config.pushKey || !('PushManager' in window)) throw new Error(t('Push notifications are unavailable'));
+    if (await Notification.requestPermission() !== 'granted') throw new Error(t('Notification permission not granted'));
+    const reg = await navigator.serviceWorker.ready;
+    const raw = S.config.pushKey.replaceAll('-','+').replaceAll('_','/');
+    const key = Uint8Array.from(atob(raw+'='.repeat((4-raw.length%4)%4)),c=>c.charCodeAt(0));
+    const subscription = await reg.pushManager.getSubscription() || await reg.pushManager.subscribe({ userVisibleOnly:true,applicationServerKey:key });
+    await S.inbox.request('push',{ endpoint:subscription.endpoint }); toast(t('Private invitation notifications enabled'));
+  });
+  $('#disableNotifications').onclick = run(async()=>{ await S.inbox.request('unpush'); const sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); await sub?.unsubscribe(); toast(t('Notifications disabled')); });
+  $('#settings').onclick = ()=>$('#settingsDialog').showModal(); $('#search').oninput = render;
+  $('#theme').onchange = ()=>{ document.documentElement.dataset.theme = $('#theme').value; localStorage.setItem('keychat.theme',$('#theme').value); };
+  $('#language').onchange = ()=>{ setLanguage($('#language').value); localize(); renderVault(); render(); };
+  $('#back').onclick = ()=>document.body.classList.remove('chatting');
+  for (const button of document.querySelectorAll('[data-close]')) button.onclick = ()=>button.closest('dialog').close();
+  document.addEventListener('visibilitychange',()=>{ if (!document.hidden) document.title = 'KeyChat'; });
 }
-
-bind();
-const k = savedKey();
-if (k) { try { login(k, !!localStorage.getItem(KEY_STORE)); } catch { showLogin(); } } else showLogin();
+async function init() {
+  const r = await fetch('/api/v2/config'); S.config = await r.json();
+  if (!r.ok || S.config.version !== 2) throw new Error('KeyChat v2 backend unavailable');
+  const theme = localStorage.getItem('keychat.theme') || 'wechat'; document.documentElement.dataset.theme = theme; $('#theme').value = theme;
+  setLanguage(localStorage.getItem('keychat.language') || navigator.language); localize(); bind(); renderVault();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(report);
+  $('#login').hidden = false;
+}
+init().catch(report);

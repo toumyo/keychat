@@ -1,25 +1,30 @@
 {
   "name": "keychat",
-  "version": "1.0.0",
-  "description": "私钥登录、端到端加密、不存储聊天数据的聊天室（改自 cloudflare/workers-chat-demo）",
+  "version": "2.0.0",
+  "description": "Private end-to-end encrypted chat with local key protection and opt-in offline delivery",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "esbuild src/client/app.js --bundle --minify --format=esm --target=es2020 --outfile=public/app.js",
-    "dev": "npm run build && wrangler dev",
-    "deploy": "npm run build && wrangler deploy"
+    "dev": "npm run build && wrangler dev --var LOCAL_DEV:true",
+    "deploy": "npm run check && wrangler deploy",
+    "test": "node --test test/unit.test.mjs && node test/e2e.mjs",
+    "test:browser": "playwright test",
+    "test:unit": "node --test test/unit.test.mjs",
+    "test:e2e": "node test/e2e.mjs",
+    "check": "npm run build && npm test"
   },
   "dependencies": {
     "@noble/hashes": "^1.8.0",
-    "@noble/secp256k1": "^2.3.0"
+    "@noble/secp256k1": "^2.3.0",
+    "dompurify": "3.5.0",
+    "ethers": "6.17.0",
+    "marked": "18.3.0"
   },
   "devDependencies": {
-    "esbuild": "^0.28.2"
-  },
-  "license": "BSD-3-Clause",
-  "homepage": "https://chat.toumyou.com",
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/toumyo/keychat.git"
+    "@playwright/test": "1.65.1",
+    "esbuild": "^0.28.2",
+    "miniflare": "5.20261127.1-beta",
+    "wrangler": "4.169.1"
   }
 }

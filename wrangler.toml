@@ -1,18 +1,37 @@
-# KeyChat：私钥登录、端到端加密、不存储聊天数据的聊天室
 name = "keychat"
-main = "src/worker.js"
-compatibility_date = "2025-01-01"
-
-# 静态页面（由 npm run build 产生 public/app.js）
+main = "src/runtime.js"
+compatibility_date = "2026-11-01"
 [assets]
 directory = "./public"
 binding = "ASSETS"
-
+run_worker_first = ["/api/*"]
+[vars]
+LOCAL_DEV = "false"
+# Configure TURNSTILE_SITE_KEY before production deployment; admission fails closed otherwise.
+# TURNSTILE_SITE_KEY = "..."
+# VAPID_PUBLIC_KEY = "..."
+# VAPID_SUBJECT = "mailto:your-security-contact@example.com"
+# TURN_KEY_ID = "..."
 [[durable_objects.bindings]]
 name = "ROOMS"
 class_name = "Channel"
-
-# Durable Object 只用来做 WebSocket 转发；程序里没有任何 storage 读写
+[[durable_objects.bindings]]
+name = "FILES"
+class_name = "FileObject"
+[[durable_objects.bindings]]
+name = "GATE"
+class_name = "Gate"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Channel"]
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["FileObject", "Gate"]
+# Create the bucket, enable a 1-day lifecycle rule, then uncomment:
+# [[r2_buckets]]
+# binding = "FILES_BUCKET"
+# bucket_name = "keychat-ciphertext"
+# Production custom domain (enable after DNS/account setup):
+# [[routes]]
+# pattern = "chat.toumyou.com"
+# custom_domain = true
