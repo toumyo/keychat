@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ws: wss:; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>KeyChat · 私钥聊天</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- 登录 -->
+  <main id="login" class="login" hidden>
+    <form id="loginForm" class="card" autocomplete="off">
+      <h1>KeyChat</h1>
+      <p class="sub">用以太坊风格的私钥登录。私钥只在你的浏览器里签名，绝不会送到服务器。</p>
+      <label for="privInput">私钥（0x 开头的 64 位十六进制）</label>
+      <div class="keyrow">
+        <input id="privInput" type="password" spellcheck="false" placeholder="0x…" required>
+        <button type="button" id="showKey" class="btn ghost small">显示</button>
+      </div>
+      <button type="button" id="genBtn" class="btn ghost">生成新私钥</button>
+      <div id="genNote" class="warn" hidden>
+        新地址：<code id="genAddr"></code><br>
+        请先把上面的私钥抄下来保存。没有任何人能帮你找回，弄丢了这个身份就没了。
+        <br><b>不要使用存有资产的钱包私钥。</b>
+      </div>
+      <label class="check"><input id="remember" type="checkbox"> 在这台设备记住私钥（公用电脑请勿勾选）</label>
+      <button class="btn" type="submit">登录</button>
+      <p id="loginErr" class="err" role="alert"></p>
+      <ul class="facts">
+        <li>服务器不保存任何聊天内容，只即时转发给在线的人。</li>
+        <li>消息在浏览器端加密（AES-256-GCM），服务器只看得到密文。</li>
+        <li>每则消息都带私钥签名，别人无法冒充你。</li>
+      </ul>
+    </form>
+  </main>
+
+  <!-- 主画面 -->
+  <div id="app" class="app" hidden>
+    <aside class="side">
+      <div class="me">
+        <img id="meIcon" alt="">
+        <div class="meinfo">
+          <code id="meAddr"></code>
+          <div class="mebtns">
+            <button id="copyAddr" class="link">复制地址</button>
+            <button id="backupKey" class="link">备份私钥</button>
+            <button id="logout" class="link">登出</button>
+          </div>
+          <code id="keyBox" class="keybox" hidden></code>
+        </div>
+      </div>
+      <div id="invites"></div>
+      <form id="roomForm" class="mini">
+        <h2>加入群聊房间</h2>
+        <input id="roomName" placeholder="房间名" maxlength="64" required>
+        <input id="roomPass" type="password" placeholder="密码（可留空，留空就是公开房间）" autocomplete="off">
+        <button class="btn small">进入</button>
+      </form>
+      <form id="dmForm" class="mini">
+        <h2>一对一私聊</h2>
+        <input id="dmAddr" placeholder="对方地址 0x…" spellcheck="false" required>
+        <button class="btn small">开始</button>
+      </form>
+      <h2 class="listh">会话</h2>
+      <nav id="convs" class="convs"></nav>
+    </aside>
+
+    <section class="main">
+      <div id="empty" class="empty">
+        <p>加入一个房间，或输入地址开始私聊。</p>
+        <p class="sub">服务器不保存消息：只有同时在线的人收得到，关掉分页就消失。</p>
+      </div>
+      <div id="chat" class="chat" hidden>
+        <header class="chathead">
+          <button id="back" class="btn ghost small backbtn" aria-label="返回">‹</button>
+          <div class="ttl">
+            <code id="chatTitle"></code>
+            <span id="chatStatus" class="status"></span>
+          </div>
+          <button id="toggleMembers" class="btn ghost small">成员</button>
+          <button id="leave" class="btn ghost small">离开</button>
+        </header>
+        <div class="chatbody">
+          <div id="msgs" class="msgs" aria-live="polite"></div>
+          <aside id="members" class="members"></aside>
+        </div>
+        <form id="sendForm" class="sendbar">
+          <textarea id="text" rows="1" maxlength="4000" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
+          <button id="send" class="btn">发送</button>
+        </form>
+      </div>
+    </section>
+  </div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

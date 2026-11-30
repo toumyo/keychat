@@ -1,0 +1,25 @@
+{
+  "name": "keychat",
+  "version": "1.0.0",
+  "description": "私钥登录、端到端加密、不存储聊天数据的聊天室（改自 cloudflare/workers-chat-demo）",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/client/app.js --bundle --minify --format=esm --target=es2020 --outfile=public/app.js",
+    "dev": "npm run build && wrangler dev",
+    "deploy": "npm run build && wrangler deploy"
+  },
+  "dependencies": {
+    "@noble/hashes": "^1.8.0",
+    "@noble/secp256k1": "^2.3.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  },
+  "license": "BSD-3-Clause",
+  "homepage": "https://chat.toumyou.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/toumyo/keychat.git"
+  }
+}

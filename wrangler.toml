@@ -1,0 +1,18 @@
+# KeyChat：私钥登录、端到端加密、不存储聊天数据的聊天室
+name = "keychat"
+main = "src/worker.js"
+compatibility_date = "2025-01-01"
+
+# 静态页面（由 npm run build 产生 public/app.js）
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "Channel"
+
+# Durable Object 只用来做 WebSocket 转发；程序里没有任何 storage 读写
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Channel"]

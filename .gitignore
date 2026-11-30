@@ -1,0 +1,8 @@
+node_modules/
+.wrangler/
+.dev.vars
+.env*
+public/app.js
+credentials.conf
+metadata.json
+.DS_Store
