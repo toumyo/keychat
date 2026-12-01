@@ -71,7 +71,7 @@ test('local bridge and MCP enforce credentials, browser origin, scopes and revoc
 test('staging configuration rejects production resource reuse',async()=>{
  const {buildConfig}=await import('../scripts/production-config.mjs');
  const production={TURNSTILE_SITE_KEY:'production-widget',R2_BUCKET:'keychat-ciphertext'};
- assert.equal(buildConfig(production).config.vars.RELEASE,'2.2.1');
+ assert.equal(buildConfig(production).config.vars.RELEASE,'2.2.2');
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'production-widget'}),/reuse/);
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-ciphertext'}),/reuse/);
  const {config}=buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-staging-ciphertext'});
@@ -88,4 +88,20 @@ test('a full offline queue does not consume the packet ID; accepted retries are 
  await channel.webSocketMessage(ws,JSON.stringify(packet));assert.equal(responses.at(-1).error,'Offline queue full');assert.equal(await storage.get('id:'+packet.id),undefined);
  await storage.delete('msg:old0');await channel.webSocketMessage(ws,JSON.stringify(packet));assert.equal(responses.at(-1).t,'sent');
  await channel.webSocketMessage(ws,JSON.stringify(packet));assert.equal(responses.at(-1).accepted,true);assert.equal((await storage.list({prefix:'msg:'})).size,LIMITS.maxHistory);
+});
+
+test('invitation rules reject blocked and unknown senders before delivery or push',async()=>{
+ const {Channel}=await import('../src/worker.js');const {normalizeInvitePolicy,permitsInvite}=await import('../src/shared/invite-policy.js');const {inviteMessage}=await import('../src/shared/protocol.js');
+ const storage=new Storage(),a=newPrivateKey(),b=newPrivateKey(),from=accountOf(a).address,to=accountOf(b).address,frames=[];
+ const ws={deserializeAttachment:()=>({address:to,channel:'inbox:'+to}),send:raw=>frames.push(JSON.parse(raw))};const channel=new Channel({storage,getWebSockets:()=>[ws]},{});
+ assert.throws(()=>normalizeInvitePolicy({mode:'all',blocked:['bad'],allowed:[]}),/Invalid/);assert.throws(()=>normalizeInvitePolicy({mode:'all',blocked:Array(129).fill(from),allowed:[]}),/Invalid/);
+ const update=async policy=>{await channel.service(ws,ws.deserializeAttachment(),{id:randomId(),op:'privacy_set',policy});assert.ok(!frames.at(-1).error);};
+ const ping=async()=>{await storage.delete('ping:'+from);const body={from,to,id:randomId(),ts:Date.now(),offline:false};return (await channel.ping(new Request('https://localhost/ping',{method:'POST',body:JSON.stringify({...body,sig:signPersonal(inviteMessage('localhost',body),a)})}),'inbox:'+to)).json();};
+ await storage.put('invite:old',{body:{from},expires:Date.now()+10000});await update({mode:'all',blocked:[from],allowed:[]});assert.equal(await storage.get('invite:old'),undefined);
+ assert.deepEqual(await ping(),{delivered:false,pushed:false});assert.equal(frames.filter(m=>m.t==='invite').length,0);assert.equal((await storage.list({prefix:'invite:'})).size,0);
+ await update({mode:'known',blocked:[],allowed:[]});assert.equal((await ping()).delivered,false);
+ await update({mode:'known',blocked:[],allowed:[from]});assert.equal((await ping()).delivered,true);
+ await update({mode:'none',blocked:[],allowed:[from]});assert.equal((await ping()).delivered,false);
+ const before=await storage.get('invite-policy');await channel.service(ws,{address:to,channel:'room:x'},{id:randomId(),op:'privacy_set',policy:{mode:'all',blocked:[],allowed:[]}});assert.deepEqual(await storage.get('invite-policy'),before);
+ assert.equal(permitsInvite({mode:'known',blocked:[from],allowed:[from]},from),false);
 });

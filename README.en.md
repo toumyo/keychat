@@ -77,3 +77,7 @@ Encrypted outboxes survive reload with a saved vault. Local message history is o
 ## v2.2.1 conversation preferences
 
 Conversation settings now include pinning, message-alert muting, typing-status sharing and device receipts. Preferences are encrypted with the saved vault; without one they last only for the session. Muting hides badges, mentions and page-title alerts, while calls and invitation push remain unchanged. Disabling device receipts preserves server delivery acknowledgements. See [remaining work](docs/REMAINING.md).
+
+## v2.2.2 people and invitations
+
+Settings → People and invitations controls who may invite you (anyone, existing private conversations, nobody) and blocked chat addresses. Rules are stored as server-visible address metadata to filter offline invitations and push. Blocking suppresses new private content/calls and stops new sends, including AI sends; shared groups and existing history are unchanged. Unblocking resumes new messages without restoring suppressed content or automatically retrying pending sends. Messages already in transit cannot be recalled.

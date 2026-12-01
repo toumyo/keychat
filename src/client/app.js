@@ -1,3 +1,4 @@
+import {defaultInvitePolicy,normalizeInvitePolicy,permitsInvite} from '../shared/invite-policy.js';
 import { ChatAgentSDK } from './ai-sdk.js';
 import { AgentConnection } from './ai-connection.js';
 import DOMPurify from 'dompurify';
@@ -14,7 +15,7 @@ import { t, setLanguage, localize } from './i18n.js';
 const $ = s=>document.querySelector(s);
 const el = (tag,cls,text)=>{ const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 const short = a=>a.slice(0,6)+'…'+a.slice(-4);
-const S = { priv:null, me:null, vault:null, convs:new Map(), active:null, names:{}, ens:new Map(), inbox:null, config:null, save:Promise.resolve(), invites:new Set(), lock:null, storageFault:false, profile:null, reply:null };
+const S = { priv:null, me:null, vault:null, convs:new Map(), active:null, names:{}, ens:new Map(), inbox:null, config:null, save:Promise.resolve(), invites:new Set(), lock:null, storageFault:false, profile:null, reply:null, privacy:defaultInvitePolicy(), privacyReady:Promise.resolve(false) };
 const nameOf = a=>S.names[a] || S.ens.get(a) || short(a);
 function toast(text) { $('#notice').textContent = text; $('#notice').hidden = false; clearTimeout(toast.timer); toast.timer = setTimeout(()=>$('#notice').hidden = true,6000); }
 const report = e=>toast(e?.message || String(e));
@@ -36,7 +37,7 @@ async function human(action) {
 }
 function persist() {
   if (!S.priv) return Promise.resolve();
-  const state = JSON.parse(JSON.stringify({ schema:2,address:S.me.address,names:S.names,convs:[...S.convs.values()].map(c=>c.export()) }));
+  const state = JSON.parse(JSON.stringify({ schema:2,address:S.me.address,names:S.names,privacy:S.privacy,convs:[...S.convs.values()].map(c=>c.export()) }));
   const key = S.vault;
   const namesKey = kdf(unhex(S.priv),enc.encode(S.me.address),'local-aliases');
   S.save = S.save.catch(()=>{}).then(async()=>{
@@ -60,12 +61,12 @@ async function login(priv,key = null) {
   S.priv = priv; S.me = me; S.vault = key; S.storageFault=false;
   $('#privInput').value = ''; $('#localPassword').value = ''; $('#login').hidden = true; $('#app').hidden = false;
   $('#meAddr').textContent = me.address; $('#meAvatar').replaceChildren(avatar(me.address));
-  S.names = saved?.names || {};
+  S.names = saved?.names || {};S.privacy=saved?.privacy?normalizeInvitePolicy(saved.privacy):defaultInvitePolicy();
   if (!saved) {
     const aliases = localStorage.getItem('keychat.v2.aliases.'+me.address);
     if (aliases) try { const d = JSON.parse(aliases); S.names = JSON.parse(await decrypt(kdf(unhex(priv),enc.encode(me.address),'local-aliases'),d.iv,d.ct,'aliases/'+me.address)); } catch {}
   }
-  connectInbox();
+  connectInbox();await S.privacyReady;if(S.me?.address!==me.address)return;
   for (const data of saved?.convs || []) { const c = Conv.restore(data); S.convs.set(c.id,c); c.connect(); }
   S.active = S.convs.keys().next().value || null;
   if (S.active) document.body.classList.add('chatting');
@@ -76,7 +77,7 @@ async function logout() {
   aiConnection.disconnect();calls.close();
   for (const c of S.convs.values()) {clearInterval(c.flushTimer);c.sock?.close();} S.inbox?.close();
   for (const d of document.querySelectorAll('dialog[open]')) d.close();
-  S.convs.clear(); S.inbox = null; S.priv = null; S.me = null; S.vault = null; S.active = null; S.names = {}; S.ens.clear(); S.invites.clear(); S.lock?.(); S.lock = null;
+  S.convs.clear(); S.inbox = null; S.priv = null; S.me = null; S.vault = null; S.active = null; S.names = {};S.privacy=defaultInvitePolicy(); S.ens.clear(); S.invites.clear(); S.lock?.(); S.lock = null;
   $('#invites').replaceChildren(); $('#messages').replaceChildren(); $('#privateBackup').textContent = ''; $('#app').hidden = true; $('#login').hidden = false;
   document.body.classList.remove('chatting'); renderVault();
 }
@@ -173,9 +174,9 @@ class Conv {
     if (initiator) await this.sendInternal({ type:'hello' });
   }
   packet(kind,to = null) { return { v:2,t:'packet',id:randomId(),from:S.me.address,to,ts:Date.now(),sid:this.local.session,kind }; }
-  async transmit(p,body) {
+  async transmit(p,body,guard=()=>{}) {
     Object.assign(p,body); p.sig = signPersonal(packetMessage(location.host,this.roomId,p),S.priv);
-    this.seen.add(p.id); this.trimSeen(); await persist(); if(S.storageFault)throw new Error(t('Messaging paused'));this.sock.send(p); return p;
+    this.seen.add(p.id); this.trimSeen(); await persist(); if(S.storageFault)throw new Error(t('Messaging paused'));guard();this.sock.send(p); return p;
   }
   trimSeen() { while (this.seen.size > 1500) this.seen.delete(this.seen.values().next().value); }
   async rotate() {
@@ -229,9 +230,10 @@ class Conv {
     await persist();this.sock.send({t:'ack',id:p.id});
     if(p.kind==='key')return;
     if(payload.type==='hello' && this.ratchet?.cks && !this.helloReplied){this.helloReplied=true;await this.sendInternal({type:'hello-ack'});}
-    if(this.shareReceipts&&['text','file'].includes(payload.type)&&p.from!==S.me.address)await this.sendInternal({type:'receipt',target:sidOK(payload.mid)?payload.mid:p.id}).catch(()=>{});
+    if(!(this.kind==='dm'&&S.privacy.blocked.includes(this.peer))&&this.shareReceipts&&['text','file'].includes(payload.type)&&p.from!==S.me.address)await this.sendInternal({type:'receipt',target:sidOK(payload.mid)?payload.mid:p.id}).catch(()=>{});
   }
   async displayPayload(p,payload,history = false) {
+    if(this.kind==='dm'&&S.privacy.blocked.includes(this.peer)&&p.from!==S.me.address)return;
     if(payload.type==='receipt'){const m=this.msgs.find(x=>x.id===payload.target&&x.from===S.me.address);if(m){m.status='delivered';m.receivedBy=[...new Set([...(m.receivedBy||[]),p.from])];}return;}
     if (payload.type === 'typing') { if (!history) { this.typing.set(p.from,Date.now()+4000); setTimeout(render,4100); } return; }
     if (payload.type === 'reaction') { if (typeof payload.emoji !== 'string' || payload.emoji.length > 16) return; const msg = this.msgs.find(m=>m.id === payload.target); if (msg) { msg.reactions ||= {}; msg.reactions[p.from] = payload.emoji; } return; }
@@ -249,19 +251,20 @@ class Conv {
     if (!this.muted && document.hidden && p.from !== S.me.address) document.title = '● KeyChat';
   }
   async sendInternal(payload) {
+    if(this.kind==='dm'&&S.privacy.blocked.includes(this.peer)&&!['hello','hello-ack'].includes(payload.type))throw new Error(t('Unblock this person before messaging'));
     if (!this.online) throw new Error(t('Disconnected'));
     const text = JSON.stringify(payload); if (enc.encode(text).length > LIMITS.maxPlain+2048) throw new Error(t('Message too long'));
     const p = this.packet(this.kind === 'dm' ? 'dm' : 'group',this.kind === 'dm' ? this.peer : null);
     const chain = this.kind === 'dm' ? this.ratchet : this.sender;
     if (!chain || this.kind === 'dm' && !chain.cks) throw new Error(t('Waiting for the other person'));
-    const encrypted = await chain.send(text,context(this.roomId,p),{ revision:this.revision }); await this.transmit(p,encrypted);
+    const encrypted = await chain.send(text,context(this.roomId,p),{ revision:this.revision }); await this.transmit(p,encrypted,()=>{if(this.kind==='dm'&&S.privacy.blocked.includes(this.peer)&&!['hello','hello-ack'].includes(payload.type))throw new Error(t('Unblock this person before messaging'));});
     if (['text','file','reaction'].includes(payload.type)) await this.displayPayload(p,payload); render(); return true;
   }
-  ready() {return this.online&&!S.storageFault&&(this.kind==='dm'?!!this.ratchet?.cks:!!this.sender);}
+  ready() {return !(this.kind==='dm'&&S.privacy.blocked.includes(this.peer))&&this.online&&!S.storageFault&&(this.kind==='dm'?!!this.ratchet?.cks:!!this.sender);}
   updateStatus(id,status) {const m=this.msgs.find(m=>m.id===id&&m.from===S.me.address);if(m&&m.status!=='delivered')m.status=status;}
   async accepted(entry) {this.outbox.delete(entry.payload.mid);this.updateStatus(entry.payload.mid,'relayed');await persist();}
   async enqueue(payload,guard=()=>{}) {
-    guard();if(S.storageFault)throw new Error(t('Messaging paused'));
+    guard();if(this.kind==='dm'&&S.privacy.blocked.includes(this.peer))throw new Error(t('Unblock this person before messaging'));if(S.storageFault)throw new Error(t('Messaging paused'));
     const mid=payload.mid||randomId();if(!sidOK(mid))throw new Error('Invalid message ID');
     if(this.outbox.has(mid)||this.logicalSeen.has(S.me.address+':'+mid))return {messageId:mid,status:this.msgs.find(m=>m.id===mid)?.status||'queued'};
     if(this.outbox.size>=100)throw new Error(t('Outbox full'));
@@ -283,7 +286,7 @@ class Conv {
         p.sig=signPersonal(packetMessage(location.host,this.roomId,p),S.priv);entry.packet=p;this.seen.add(p.id);this.trimSeen();
       }
       entry.status='sending';entry.attempts++;entry.nextAt=Date.now()+Math.min(30000,2000*2**Math.min(entry.attempts,4));this.updateStatus(entry.payload.mid,'sending');
-      await persist();if(S.storageFault)return;
+      await persist();if(S.storageFault||!this.ready())return;
       try{this.sock.send(entry.packet);}catch{entry.status='queued';this.updateStatus(entry.payload.mid,'queued');await persist();break;}
     }
     render();
@@ -305,28 +308,34 @@ async function openRoom() {
 async function openDM(peer,offline = false,sendInvite = true) {
   if(peer.startsWith('@')) {const profile=await lookupPublicProfile(peer);peer=profile.address;}
   if (!isAddress(peer)) peer = await resolveENS(peer);
-  peer = toChecksum(peer); if (peer === S.me.address) throw new Error(t('Choose another identity'));
+  peer = toChecksum(peer);if(S.privacy.blocked.includes(peer))throw new Error(t('Unblock this person before messaging')); if (peer === S.me.address) throw new Error(t('Choose another identity'));
   if (offline && !S.vault) throw new Error(t('Save your identity in a vault before enabling offline delivery'));
   const roomId = dmRoomIdOf(S.me.address,peer),id = 'dm:'+roomId;
-  if (!S.convs.has(id)) { const c = new Conv({ kind:'dm',roomId,peer,title:peer,offline,maxMembers:2 }); S.convs.set(id,c); await persist(); c.connect(); if (sendInvite) await invite(c); }
+  if (!S.convs.has(id)) { const c = new Conv({ kind:'dm',roomId,peer,title:peer,offline,maxMembers:2 }); S.convs.set(id,c); await persist(); c.connect(); if(S.privacy.mode==='known'&&!S.privacy.allowed.includes(peer))await savePrivacy({...S.privacy,allowed:[...S.privacy.allowed,peer]});if (sendInvite) await invite(c); }
   activate(id); $('#dmDialog').close();
 }
 async function invite(c) {
+  if(S.privacy.blocked.includes(c.peer))throw new Error(t('Unblock this person before messaging'));
   const body = { id:randomId(),from:S.me.address,to:c.peer,ts:Date.now(),offline:c.offline };
   const sig = signPersonal(inviteMessage(location.host,body),S.priv), token = await human('invite');
   const r = await fetch('/api/v2/inbox/'+c.peer+'/ping',{ method:'POST',headers:{ 'Content-Type':'application/json','X-Turnstile-Token':token },body:JSON.stringify({ ...body,sig }) });
   const result = await r.json(); if (!r.ok) throw new Error(result.error);
-  toast(result.delivered ? t('Invitation delivered') : result.pushed ? t('Private notification sent') : t('Recipient offline; notifications are not enabled'));
+  toast(result.delivered ? t('Invitation delivered') : result.pushed ? t('Private notification sent') : t('Invitation not delivered; the recipient may be offline or not accepting invitations'));
 }
 function connectInbox() {
+  const owner=S.me.address;let loaded;S.privacyReady=new Promise(resolve=>loaded=resolve);
   const local = keypair(), session = randomId();
-  S.inbox = new Socket('/api/v2/inbox/'+S.me.address+'/ws',()=>({ epk:local.pub,session,kind:'inbox',offline:false }),d=>{
+  const socket = S.inbox = new Socket('/api/v2/inbox/'+owner+'/ws',()=>({ epk:local.pub,session,kind:'inbox',offline:false }),async d=>{
+    if(S.inbox!==socket||S.me?.address!==owner){loaded(false);return;}
+    if(d.fatal){loaded(false);return;}
+    if(d.t==='ready'){S.privacyReady=socket.request('privacy_get').then(async({policy})=>{if(S.inbox!==socket||S.me?.address!==owner){loaded(false);return false;}S.privacy=normalizeInvitePolicy(policy);loaded(true);render();return true;}).catch(error=>{loaded(false);report(error);return false;});return;}
     if (d.t !== 'invite' || S.invites.has(d.id)) return;
     const { t:ignore, sig, history,...body } = d;
     if (!fresh(body.ts) && !(history && Date.now()-body.ts < LIMITS.ttl && body.ts <= Date.now())) return;
     try { if (body.to !== S.me.address || recoverPersonal(inviteMessage(location.host,body),sig).address !== body.from) return; } catch { return; }
+    if(!await S.privacyReady||S.inbox!==socket||S.me?.address!==owner||!permitsInvite(S.privacy,body.from))return;
     S.invites.add(d.id);
-    const box = el('div','invite'); box.append(avatar(body.from),el('span','',nameOf(body.from)+' · '+t('Private invitation')+(body.offline ? ' · 24h' : '')));
+    const box = el('div','invite');box.dataset.sender=body.from; box.append(avatar(body.from),el('span','',nameOf(body.from)+' · '+t('Private invitation')+(body.offline ? ' · 24h' : '')));
     const yes = el('button','primary',t('Accept')), no = el('button','quiet',t('Dismiss'));
     yes.onclick = run(async()=>{ await openDM(body.from,!!body.offline,false); box.remove(); }); no.onclick = ()=>box.remove(); box.append(yes,no); $('#invites').append(box);
   });
@@ -347,9 +356,10 @@ function draw() {
   }
   const c = S.convs.get(S.active); $('#empty').hidden = !!c; $('#chat').hidden = !c; if (!c) return;
   $('#chatTitle').textContent = c.kind === 'dm' ? nameOf(c.peer) : c.title;
-  const ready = c.kind === 'dm' ? !!c.ratchet?.cks : !!c.sender;
-  $('#chatStatus').textContent = !c.online ? t('Connecting…') : !ready ? t('Waiting for the other person') : t('End-to-end encrypted')+' · '+(c.offline ? '24h' : t('Live only'));
-  $('#send').disabled = S.storageFault || !(ready&&c.online||S.vault); $('#attach').disabled = !(ready && c.online && S.config.files);
+  const blocked=c.kind==='dm'&&S.privacy.blocked.includes(c.peer);
+  const ready = !blocked&&(c.kind === 'dm' ? !!c.ratchet?.cks : !!c.sender);
+  $('#chatStatus').textContent = blocked?t('Person blocked'):!c.online ? t('Connecting…') : !ready ? t('Waiting for the other person') : t('End-to-end encrypted')+' · '+(c.offline ? '24h' : t('Live only'));
+  $('#send').disabled = blocked || S.storageFault || !(ready&&c.online||S.vault); $('#attach').disabled = !(ready && c.online && S.config.files);
   for (const id of ['audioCall','videoCall','safety','nickname','inviteAgain']) $('#'+id).hidden = c.kind !== 'dm';
   $('#audioCall').disabled = $('#videoCall').disabled = !(ready && c.online && S.config.features?.calls!==false);
   const box = $('#messages'), bottom = box.scrollHeight-box.scrollTop-box.clientHeight < 80; box.replaceChildren();
@@ -386,6 +396,7 @@ function draw() {
 }
 function renderVault() { const v = vaultInfo(); $('#unlock').hidden = !v; $('#forget').hidden = !v; $('#unlock').textContent = v?.mode === 'passkey' ? t('Unlock with Passkey') : t('Unlock saved identity'); $('#migrate').hidden = !legacyKey(); }
 const calls = new Calls({ show:(local,remote)=>{ $('#callPanel').hidden = false; $('#localVideo').srcObject = local; if (remote) { $('#remoteVideo').srcObject = remote; $('#remoteVideo').play().catch(()=>{}); } }, status:message=>{$('#callStatus').textContent=t(message);$('#callRelay').textContent=S.config.turn?'':t('Relay unavailable; some networks may not connect');}, end:reason=>{if(reason)toast(t(reason));for(const box of document.querySelectorAll('.call-invite'))box.remove(); $('#callPanel').hidden = true; $('#localVideo').srcObject = null; $('#remoteVideo').srcObject = null; }, ask:(conv,msg,accept)=>{
+  if(S.privacy.blocked.includes(conv.peer)){accept(false).catch(()=>{});return;}
   const box = el('div','invite call-invite'); box.append(el('span','',nameOf(conv.peer)+' · '+t(msg.video ? 'Incoming video call' : 'Incoming voice call')));
   const yes = el('button','primary',t('Accept')),no = el('button','quiet',t('Decline')); yes.onclick = ()=>{ box.remove(); accept(true); }; no.onclick = ()=>{ box.remove(); accept(false); }; box.append(yes,no); $('#invites').append(box); setTimeout(()=>box.remove(),60000);
 } });
@@ -401,6 +412,18 @@ async function lookupPublicProfile(value) {
   const who=recoverPersonal(profileMessage(location.host,profile),sig);
   if(!profile.public||profile.username!==username||profile.expires<=Date.now()||who.address!==profile.address||who.pubkey!==pubkey)throw new Error(t('Invalid profile signature'));
   return profile;
+}
+async function savePrivacy(policy){
+  const normalized=normalizeInvitePolicy(policy);const result=await S.inbox.request('privacy_set',{policy:normalized});
+  S.privacy=normalizeInvitePolicy(result.policy);
+  for(const box of document.querySelectorAll('.invite[data-sender]'))if(!permitsInvite(S.privacy,box.dataset.sender))box.remove();
+  if(calls.conv&&S.privacy.blocked.includes(calls.conv.peer))calls.close();
+  for(const c of S.convs.values())if(c.kind==='dm'&&S.privacy.blocked.includes(c.peer))for(const entry of c.outbox.values()){entry.status='failed';c.updateStatus(entry.payload.mid,'failed');}
+  await persist();render();
+}
+function showPrivacy(){
+  $('#inviteMode').value=S.privacy.mode;const list=$('#blockedPeople');list.replaceChildren();
+  for(const address of S.privacy.blocked){const row=el('div','button-row'),label=el('code','address',address),button=el('button','secondary',t('Unblock'));button.type='button';button.onclick=run(async()=>{await savePrivacy({...S.privacy,blocked:S.privacy.blocked.filter(a=>a!==address)});showPrivacy();});row.append(label,button);list.append(row);}
 }
 function bind() {
   $('#genBtn').onclick = ()=>{ $('#privInput').value = newPrivateKey(); $('#loginHint').textContent = t('Back up this private key before continuing.'); };
@@ -429,7 +452,7 @@ function bind() {
   $('#mention').onclick = ()=>{ $('#membersDialog').showModal(); const c = S.convs.get(S.active); const a = [...c.members.keys()].find(x=>x !== S.me.address); if (a) { $('#text').value += '@'+a+' '; $('#membersDialog').close(); $('#text').focus(); } };
   $('#attach').onclick = ()=>$('#fileInput').click(); $('#fileInput').onchange = run(async()=>{ const c = S.convs.get(S.active),file = $('#fileInput').files[0]; if (!c || !file) return; toast(t('Encrypting attachment…')); await c.sendPayload(await uploadFile(c,file)); $('#fileInput').value = ''; });
   $('#members').onclick = ()=>$('#membersDialog').showModal();
-  $('#leave').onclick = run(async()=>{ const c = S.convs.get(S.active); if (!c) return; if (c.online) await c.control('leave'); c.sock.close();clearInterval(c.flushTimer); S.convs.delete(c.id); S.active = S.convs.keys().next().value || null; await persist(); render(); });
+  $('#leave').onclick = run(async()=>{ const c = S.convs.get(S.active); if (!c) return;if(c.kind==='dm'&&S.privacy.mode==='known')await savePrivacy({...S.privacy,allowed:S.privacy.allowed.filter(a=>a!==c.peer)}); if (c.online) await c.control('leave'); c.sock.close();clearInterval(c.flushTimer); S.convs.delete(c.id); S.active = S.convs.keys().next().value || null; await persist(); render(); });
   $('#safety').onclick = ()=>{ const c = S.convs.get(S.active); if (!c?.peerPub) return toast(t('Waiting for the other person')); $('#safetyCode').textContent = safetyCode(S.me.pubkey,c.peerPub); $('#safetyPeer').textContent = c.peer; $('#safetyDialog').showModal(); };
   $('#nickname').onclick = ()=>{ const c = S.convs.get(S.active); $('#aliasInput').value = S.names[c.peer] || ''; $('#aliasDialog').showModal(); };
   $('#aliasForm').onsubmit = run(async()=>{ const c = S.convs.get(S.active); S.names[c.peer] = $('#aliasInput').value.trim().slice(0,64); await persist(); $('#aliasDialog').close(); render(); });
@@ -460,6 +483,9 @@ function bind() {
   $('#aiSettings').onclick=()=>{const select=$('#aiConversations');select.replaceChildren();for(const c of S.convs.values()){const option=el('option','',c.kind==='dm'?nameOf(c.peer):c.title);option.value=c.id;option.selected=c.id===S.active;select.append(option);}$('#aiAudit').textContent=agentSDK.audit.map(e=>new Date(e.at).toLocaleTimeString()+' '+e.method+' '+e.result).join('\n');$('#aiStatus').textContent=t(aiConnection.ws?.readyState===1?'AI connected':'AI disconnected');$('#aiDialog').showModal();};
   $('#aiForm').onsubmit=run(async()=>{const scopes=['conversations:read'];if($('#aiRead').checked)scopes.push('messages:read','events:read');if($('#aiDraft').checked)scopes.push('drafts:write');if($('#aiSend').checked)scopes.push('messages:send');agentSDK.authorize({conversationIds:[...$('#aiConversations').selectedOptions].map(o=>o.value),scopes,duration:Number($('#aiDuration').value)});try{aiConnection.connect({port:Number($('#aiPort').value),token:$('#aiPairCode').value.trim()});$('#aiPairCode').value='';}catch(error){agentSDK.revoke();throw error;}});
   $('#aiRevoke').onclick=()=>{aiConnection.disconnect();$('#aiAudit').textContent='';};
+  $('#privacySettings').onclick=run(async()=>{if(!await S.privacyReady)throw new Error(t('Disconnected'));showPrivacy();$('#blockAddress').value=S.convs.get(S.active)?.peer||'';$('#privacyDialog').showModal();});
+  $('#privacyForm').onsubmit=run(async()=>{const mode=$('#inviteMode').value,allowed=mode==='known'?[...new Set([...S.convs.values()].filter(c=>c.kind==='dm').map(c=>c.peer))]:S.privacy.allowed;await savePrivacy({...S.privacy,mode,allowed});$('#privacyDialog').close();});
+  $('#blockPerson').onclick=run(async()=>{const value=$('#blockAddress').value.trim();if(!isAddress(value))throw new Error(t('Invalid chat address'));const address=toChecksum(value);if(address===S.me.address)throw new Error(t('Choose another identity'));await savePrivacy({...S.privacy,blocked:[...new Set([...S.privacy.blocked,address])]});$('#blockAddress').value='';showPrivacy();});
   $('#settings').onclick = ()=>$('#settingsDialog').showModal(); $('#search').oninput = render;
   $('#theme').onchange = ()=>{ document.documentElement.dataset.theme = $('#theme').value; localStorage.setItem('keychat.theme',$('#theme').value); };
   $('#language').onchange = ()=>{ setLanguage($('#language').value); localize(); renderVault(); render(); };

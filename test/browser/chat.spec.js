@@ -110,3 +110,16 @@ test('conversation privacy controls persist encrypted and suppress optional sign
   await a.locator('#shareTyping').check();await a.locator('#shareReceipts').check();await a.locator('#conversationSettingsForm .primary').click();await expect(a.locator('#conversationSettingsDialog')).not.toBeVisible();await a.locator('#text').fill('Visible typing');await expect(b.locator('#typing')).toContainText('typing');await send(b,'Device receipt enabled');await expect(b.locator('#messages')).toContainText('Received by a device');
  }finally{await ca.close();await cb.close();}
 });
+
+test('blocked private messages stay hidden across reload and unblocking preserves the ratchet',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser),a=await ca.newPage(),b=await cb.newPage(),A=newPrivateKey(),B=newPrivateKey();
+ const privacy=async()=>{await a.locator('#settings').click();await a.locator('#privacySettings').click();};
+ try{
+  await login(a,A,true);await login(b,B,true);await b.locator('#newDM').click();await b.locator('#dmAddr').fill(accountOf(A).address);await b.locator('#dmForm button.primary').click();await a.locator('#invites button.primary').click();await expect(a.locator('#send')).toBeEnabled({timeout:15000});await send(b,'Before blocking');await expect(a.locator('#messages')).toContainText('Before blocking');
+  await privacy();await a.locator('#blockAddress').fill(accountOf(B).address);await a.locator('#blockPerson').click();await expect(a.locator('#blockedPeople')).toContainText(accountOf(B).address);await a.locator('#privacyDialog [data-close]').click();await a.locator('#settingsDialog [data-close]').click();await expect(a.locator('#send')).toBeDisabled();await expect(a.locator('#videoCall')).toBeDisabled();
+  await send(b,'Hidden while blocked');await expect(b.locator('#messages')).toContainText('Relay accepted');await expect(a.locator('#messages')).not.toContainText('Hidden while blocked');
+  await a.reload();await a.locator('#localPassword').fill('local-secret-password-123');await a.locator('#unlock').click();await expect(a.locator('#chatStatus')).toHaveText('Person blocked');await expect(a.locator('#send')).toBeDisabled();
+  await privacy();await a.locator('#blockedPeople button').click();await expect(a.locator('#blockedPeople')).toBeEmpty();await a.locator('#inviteMode').selectOption('known');await a.locator('#privacyForm .primary').click();await a.locator('#settingsDialog [data-close]').click();await expect(a.locator('#send')).toBeEnabled({timeout:15000});await send(b,'After unblocking');await expect(a.locator('#messages')).toContainText('After unblocking');await expect(a.locator('#messages')).not.toContainText('Hidden while blocked');
+  await send(a,'Reply after unblocking');await expect(b.locator('#messages')).toContainText('Reply after unblocking');
+ }finally{await ca.close();await cb.close();}
+});

@@ -1,3 +1,4 @@
+import {defaultInvitePolicy,normalizeInvitePolicy,permitsInvite} from './shared/invite-policy.js';
 import { recoverPersonal, isAddress, toChecksum } from './shared/eth.js';
 import { loginMessage, helloMessage, packetMessage, inviteMessage, canonical, fresh, idOK, sidOK, validPacket, LIMITS } from './shared/protocol.js';
 import { sha256 } from '@noble/hashes/sha256';
@@ -14,7 +15,7 @@ export default {
     if (p[1] !== 'v2') return json({ error:'Please reload: KeyChat v2 required' },426);
     const origin = request.headers.get('Origin');
     if (origin && origin !== u.origin) return json({ error:'Origin rejected' },403);
-    if (p[2] === 'config') return json({ version:2,release:env.RELEASE||'2.2.1',deployment:env.VERSION_INFO?.id||'local',environment:env.ENVIRONMENT||'development',features:{calls:env.CALLS_ENABLED!=='false',directory:env.DIRECTORY_ENABLED!=='false',aiBridge:env.AI_BRIDGE_ENABLED!=='false'}, turnstile:env.TURNSTILE_SITE_KEY || '', local:env.LOCAL_DEV === 'true' && ['localhost','127.0.0.1'].includes(u.hostname), pushKey:env.VAPID_PUBLIC_KEY || '', files:!!env.FILES_BUCKET&&env.FILES_ENABLED!=='false', turn:!!env.TURN_KEY_ID&&!!env.TURN_KEY_API_TOKEN });
+    if (p[2] === 'config') return json({ version:2,release:env.RELEASE||'2.2.2',deployment:env.VERSION_INFO?.id||'local',environment:env.ENVIRONMENT||'development',features:{calls:env.CALLS_ENABLED!=='false',directory:env.DIRECTORY_ENABLED!=='false',aiBridge:env.AI_BRIDGE_ENABLED!=='false'}, turnstile:env.TURNSTILE_SITE_KEY || '', local:env.LOCAL_DEV === 'true' && ['localhost','127.0.0.1'].includes(u.hostname), pushKey:env.VAPID_PUBLIC_KEY || '', files:!!env.FILES_BUCKET&&env.FILES_ENABLED!=='false', turn:!!env.TURN_KEY_ID&&!!env.TURN_KEY_API_TOKEN });
     try {
       if (p[2] === 'file' && idOK(p[3]) && p.length === 4 && ['PUT','GET'].includes(request.method)) return fileStub(env,p[3]).fetch(internal(request,'',request.method === 'PUT' ? 'upload' : 'download'));
       if (!['room','inbox'].includes(p[2]) || p.length !== 5 || !['ws','ping'].includes(p[4])) return json({ error:'Not found' },404);
@@ -157,7 +158,7 @@ export class Channel {
         if (entry.recipients.some(x=>x.address === who.address && x.session === h.session)) this.send(ws,{ t:'history', receivedAt:entry.packet.ts, expires:entry.expires, packet:entry.packet });
       }
     }
-    if (h.kind === 'inbox') for (const [key,entry] of await this.state.storage.list({ prefix:'invite:' })) { if (entry.expires > Date.now()) this.send(ws,{ t:'invite', ...entry.body, history:true }); await this.state.storage.delete(key); }
+    if (h.kind === 'inbox') for (const [key,entry] of await this.state.storage.list({ prefix:'invite:' })) { if (entry.expires > Date.now()&&permitsInvite(await this.state.storage.get('invite-policy'),entry.body.from)) this.send(ws,{ t:'invite', ...entry.body, history:true }); await this.state.storage.delete(key); }
   }
   async members() {
     const map = new Map();
@@ -180,7 +181,13 @@ export class Channel {
         const allowed = await gate.fetch(new Request('https://internal/check?key='+key+'&quota='+d.op));
         if (!allowed.ok) throw new Error('Service quota exceeded; try again later');
       }
-      if (['profile','profile_get','lookup'].includes(d.op) && m.channel.startsWith('inbox:')) {
+      if (['privacy_get','privacy_set'].includes(d.op) && m.channel==='inbox:'+m.address) {
+        if(d.op==='privacy_set'){
+          const policy=normalizeInvitePolicy(d.policy);
+          await this.state.storage.transaction(async tx=>{await tx.put('invite-policy',policy);for(const [key,entry]of await tx.list({prefix:'invite:'}))if(!permitsInvite(policy,entry.body.from))await tx.delete(key);});
+          result={policy};
+        }else result={policy:await this.state.storage.get('invite-policy')||defaultInvitePolicy()};
+      } else if (['profile','profile_get','lookup'].includes(d.op) && m.channel.startsWith('inbox:')) {
         if (this.env.DIRECTORY_ENABLED==='false')throw new Error('Directory temporarily unavailable');
         if (!this.env.DIRECTORY) throw new Error('Directory unavailable');
         if (d.op === 'profile' && !await turnstile(new Request('https://'+m.host),this.env,d.token,'profile')) throw new Error('Verification required');
@@ -208,6 +215,7 @@ export class Channel {
     const key = 'replay:invite:'+hash(canonical(body)); if (await this.state.storage.get(key)) return json({ error:'Replay' },409);
     const last = await this.state.storage.get('ping:'+from) || 0; if (Date.now()-last < 10000) return json({ error:'Rate limited' },429);
     await this.state.storage.put({ [key]:ts+LIMITS.maxSkewMs, ['ping:'+from]:Date.now() }); await this.schedule(ts+LIMITS.maxSkewMs);
+    if(!permitsInvite(await this.state.storage.get('invite-policy'),from))return json({delivered:false,pushed:false});
     let delivered = false;
     for (const ws of this.state.getWebSockets()) if (ws.deserializeAttachment()?.address === to) { this.send(ws,{ t:'invite',...body,sig }); delivered = true; }
     let pushed = false; const sub = await this.state.storage.get('push');
