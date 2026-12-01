@@ -1,4 +1,9 @@
 const messages = {
+"Active chats":{"zh": "当前会话", "ja": "通常の会話"},
+"Archived":{"zh": "已归档", "ja": "アーカイブ"},
+"Archive conversation":{"zh": "归档此会话", "ja": "会話をアーカイブ"},
+"Archived chats stay connected and can receive messages. Find them in Archived and uncheck this option to restore. History, drafts, pending messages and AI permissions are unchanged.":{"zh": "归档后仍保持连接并接收消息。在“已归档”中打开会话并取消勾选即可恢复。历史、草稿、待发消息和 AI 权限不变。", "ja": "アーカイブ後も接続と受信を続けます。「アーカイブ」から会話を開き、この設定を解除すると戻せます。履歴・下書き・送信待ち・AIの権限は変わりません。"},
+
 "Auto-lock after inactivity":{"zh": "闲置后自动锁定", "ja": "操作がない場合に自動ロック"},
 "Off":{"zh": "关闭", "ja": "オフ"},
 "1 minute":{"zh": "1 分钟", "ja": "1分"},

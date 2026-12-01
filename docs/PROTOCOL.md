@@ -90,3 +90,7 @@ Blocking suppresses new private payloads in the recipient UI and AI view, while 
 ## Automatic lock (v2.2.3)
 
 Auto-lock is off by default and requires a saved vault. Its per-identity interval is stored in the encrypted local snapshot. Local pointer/keyboard/touch interactions extend the deadline; incoming traffic and AI requests do not. Expired input is consumed instead of opening a sensitive dialog after the deadline. Locking immediately hides dialogs/messages, clears the displayed private key and composer, disconnects AI, ends media, and stops socket/outbox activity before awaiting persistence and dropping current identity references. Queued sends recheck lock state. A background or suspended browser may defer timers; visibility/input checks handle resumption. This does not guarantee physical memory erasure or conceal operating-system screenshots.
+
+## Archive state (v2.2.4)
+
+Archiving is a local organization flag inside the encrypted conversation snapshot, defaulting to false when restoring older versions. It does not leave a room, alter membership/key state, pause outbox delivery, change retention or revoke AI access. Archive unread counts are session-local and omit muted conversations. The AI conversation DTO includes archived so assistants can distinguish the UI organization state while retaining the same explicit conversation allowlist.

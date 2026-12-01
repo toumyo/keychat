@@ -135,3 +135,16 @@ test('auto-lock hides private UI, revokes AI and restores encrypted history afte
   await a.locator('#localPassword').fill('local-secret-password-123');await a.locator('#unlock').click();await expect(a.locator('#messages')).toContainText('History survives locking');await a.locator('#settings').click();await expect(a.locator('#autoLockMinutes')).toHaveValue('1');
  }finally{await c.close();await bridge.close();}
 });
+
+test('archived conversations receive messages and restore history, drafts and preferences',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser);let a=await ca.newPage();const b=await cb.newPage(),name='Archive '+Date.now();
+ try{
+  await login(a,newPrivateKey(),true);await login(b,newPrivateKey(),true);await room(a,name,true);await room(b,name,true);
+  await a.locator('#historySettings').click();await a.locator('#keepHistory').check();await a.locator('#historyForm .primary').click();await expect(a.locator('#historyDialog')).not.toBeVisible();await send(b,'Before archiving');await expect(a.locator('#messages')).toContainText('Before archiving');await a.locator('#text').fill('Saved archive draft');
+  await a.locator('#conversationSettings').click();await a.locator('#pinConversation').check();await a.locator('#archiveConversation').check();await a.locator('#conversationSettingsForm .primary').click();await expect(a.locator('#conversationSettingsDialog')).not.toBeVisible();await expect(a.locator('#convs .conversation')).toHaveCount(0);await expect(a.locator('#archiveCount')).toHaveText('1');
+  await send(b,'Received in archive');await expect(a.locator('#archiveUnread')).toHaveText('1');await expect(a.locator('#archiveUnread')).toBeVisible();await expect(a.locator('#convs .conversation')).toHaveCount(0);
+  await a.close();a=await ca.newPage();await a.goto('/');await a.locator('#localPassword').fill('local-secret-password-123');await a.locator('#unlock').click();await expect(a.locator('#app')).toBeVisible();await expect(a.locator('#archiveCount')).toHaveText('1');await expect(a.locator('#convs .conversation')).toHaveCount(0);
+  await a.locator('#archivedConversations').click();await expect(a.locator('#convs')).toContainText(name);await expect(a.locator('#messages')).toContainText('Before archiving');await expect(a.locator('#messages')).toContainText('Received in archive');await expect(a.locator('#text')).toHaveValue('Saved archive draft');await expect(a.locator('#convs')).toContainText('Pinned');
+  await a.locator('#conversationSettings').click();await expect(a.locator('#archiveConversation')).toBeChecked();await a.locator('#archiveConversation').uncheck();await a.locator('#conversationSettingsForm .primary').click();await expect(a.locator('#conversationSettingsDialog')).not.toBeVisible();await expect(a.locator('#archiveCount')).toHaveText('0');await a.locator('#activeConversations').click();await expect(a.locator('#convs')).toContainText(name);await a.locator('#send').click();await expect(b.locator('#messages')).toContainText('Saved archive draft');
+ }finally{await ca.close();await cb.close();}
+});

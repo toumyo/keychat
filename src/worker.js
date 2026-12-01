@@ -15,7 +15,7 @@ export default {
     if (p[1] !== 'v2') return json({ error:'Please reload: KeyChat v2 required' },426);
     const origin = request.headers.get('Origin');
     if (origin && origin !== u.origin) return json({ error:'Origin rejected' },403);
-    if (p[2] === 'config') return json({ version:2,release:env.RELEASE||'2.2.3',deployment:env.VERSION_INFO?.id||'local',environment:env.ENVIRONMENT||'development',features:{calls:env.CALLS_ENABLED!=='false',directory:env.DIRECTORY_ENABLED!=='false',aiBridge:env.AI_BRIDGE_ENABLED!=='false'}, turnstile:env.TURNSTILE_SITE_KEY || '', local:env.LOCAL_DEV === 'true' && ['localhost','127.0.0.1'].includes(u.hostname), pushKey:env.VAPID_PUBLIC_KEY || '', files:!!env.FILES_BUCKET&&env.FILES_ENABLED!=='false', turn:!!env.TURN_KEY_ID&&!!env.TURN_KEY_API_TOKEN });
+    if (p[2] === 'config') return json({ version:2,release:env.RELEASE||'2.2.4',deployment:env.VERSION_INFO?.id||'local',environment:env.ENVIRONMENT||'development',features:{calls:env.CALLS_ENABLED!=='false',directory:env.DIRECTORY_ENABLED!=='false',aiBridge:env.AI_BRIDGE_ENABLED!=='false'}, turnstile:env.TURNSTILE_SITE_KEY || '', local:env.LOCAL_DEV === 'true' && ['localhost','127.0.0.1'].includes(u.hostname), pushKey:env.VAPID_PUBLIC_KEY || '', files:!!env.FILES_BUCKET&&env.FILES_ENABLED!=='false', turn:!!env.TURN_KEY_ID&&!!env.TURN_KEY_API_TOKEN });
     try {
       if (p[2] === 'file' && idOK(p[3]) && p.length === 4 && ['PUT','GET'].includes(request.method)) return fileStub(env,p[3]).fetch(internal(request,'',request.method === 'PUT' ? 'upload' : 'download'));
       if (!['room','inbox'].includes(p[2]) || p.length !== 5 || !['ws','ping'].includes(p[4])) return json({ error:'Not found' },404);

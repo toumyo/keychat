@@ -85,3 +85,7 @@ Settings → People and invitations controls who may invite you (anyone, existin
 ## v2.2.3 automatic locking
 
 Settings offers opt-in auto-lock after 1/5/15/30 minutes without local interaction. A saved vault is required. Locking hides sensitive UI before storage completes, stops calls and revokes AI grants. Incoming messages and AI requests do not extend the timer. Browser suspension can delay execution; the deadline is checked again on visibility changes and before accepting further input. This is not an operating-system lock or a guarantee of JavaScript memory erasure.
+
+## v2.2.4 conversation archive
+
+Archive or restore a conversation in Conversation settings. Active and Archived views separate the lists; the archive entry shows the conversation count and non-muted unread messages. Archived conversations keep receiving messages and retain drafts, saved history, pending sends and privacy preferences. Archiving does not revoke AI grants or mute calls/notifications. A saved vault is required to retain the archive flag across sessions.

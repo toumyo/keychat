@@ -27,7 +27,7 @@ export class ChatAgentSDK {
    const c=args.conversationId?this.conversations().get(args.conversationId):null;
    if(args.conversationId&&!c)throw new Error('Conversation unavailable');
    if(name==='get_status')result=this.status();
-   if(name==='list_conversations')result={conversations:g.conversationIds.map(id=>this.conversations().get(id)).filter(Boolean).map(c=>({id:c.id,title:c.title,kind:c.kind,online:c.online,history:c.history}))};
+   if(name==='list_conversations')result={conversations:g.conversationIds.map(id=>this.conversations().get(id)).filter(Boolean).map(c=>({id:c.id,title:c.title,kind:c.kind,online:c.online,history:c.history,archived:!!c.archived}))};
    if(name==='read_messages'||name==='search_messages'){
     let rows=c.msgs.filter(m=>!c.history||m.ts>Date.now()-c.retention*86400000);
     if(args.before){const i=rows.findIndex(m=>m.id===args.before);if(i<0)throw new Error('Cursor unavailable');rows=rows.slice(0,i);}
