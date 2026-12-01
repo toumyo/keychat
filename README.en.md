@@ -89,3 +89,7 @@ Settings offers opt-in auto-lock after 1/5/15/30 minutes without local interacti
 ## v2.2.4 conversation archive
 
 Archive or restore a conversation in Conversation settings. Active and Archived views separate the lists; the archive entry shows the conversation count and non-muted unread messages. Archived conversations keep receiving messages and retain drafts, saved history, pending sends and privacy preferences. Archiving does not revoke AI grants or mute calls/notifications. A saved vault is required to retain the archive flag across sessions.
+
+## v2.2.5 AI contract and delivery status
+
+AI clients can query their own message delivery metadata with get_message_status under an existing send grant. Unknown status never implies failure; device receipt is not reading or receipt by every group member. The authenticated /v1/openapi.json endpoint and docs/openapi.json describe the HTTP contract; CI checks the generated document against runtime tool schemas. Restart local bridge/MCP processes when upgrading.

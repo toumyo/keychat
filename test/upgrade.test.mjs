@@ -52,7 +52,9 @@ test('local bridge and MCP enforce credentials, browser origin, scopes and revoc
  const bridge=await createBridge({port:0,origin:'http://127.0.0.1:8791'}),base='http://127.0.0.1:'+bridge.port,dir=await mkdtemp(join(tmpdir(),'keychat-mcp-'));let browser,transport,client;
  const headers={Authorization:'Bearer '+bridge.apiToken,'Content-Type':'application/json'};
  try{
-  assert.equal((await fetch(base+'/v1/tools')).status,403);assert.equal((await fetch(base+'/v1/tools',{headers:{...headers,Origin:'https://evil.test'}})).status,403);
+  assert.equal((await fetch(base+'/v1/tools')).status,403);
+  assert.equal((await fetch(base+'/v1/openapi.json')).status,403);const contract=await(await fetch(base+'/v1/openapi.json',{headers})).json();assert.equal(contract.servers[0].url,base);assert.equal(contract.openapi,'3.1.0');assert.ok(!JSON.stringify(contract).includes(bridge.apiToken));assert.ok(contract.paths['/v1/call'].post.requestBody.content['application/json'].schema.oneOf.some(x=>x.properties.method.const==='get_message_status'));
+  assert.equal((await fetch(base+'/v1/call',{method:'POST',headers,body:JSON.stringify({method:'get_status',args:{},unexpected:'value'})})).status,400);assert.equal((await fetch(base+'/v1/tools',{headers:{...headers,Origin:'https://evil.test'}})).status,403);
   const rejected=new WebSocket(base.replace('http','ws')+'/browser',{origin:'https://evil.test'});await new Promise(resolve=>{rejected.on('unexpected-response',(_,r)=>{assert.equal(r.statusCode,403);rejected.terminate();resolve();});rejected.on('error',()=>{});});
   browser=new WebSocket(base.replace('http','ws')+'/browser',{origin:'http://127.0.0.1:8791'});
   const grant={authorized:true,grantId:randomId(),expires:Date.now()+60000,scopes:['status:read'],conversationIds:['room:allowed']};
@@ -60,7 +62,7 @@ test('local bridge and MCP enforce credentials, browser origin, scopes and revoc
   assert.equal((await fetch(base+'/v1/call',{method:'POST',headers,body:JSON.stringify({method:'send_message',args:{conversationId:'room:allowed',text:'no',idempotencyKey:'request_123'}})})).status,400);
   const config=join(dir,'config.json');await writeFile(config,JSON.stringify({port:bridge.port,apiToken:bridge.apiToken}),{mode:0o600});
   client=new Client({name:'keychat-test',version:'1.0.0'});transport=new StdioClientTransport({command:process.execPath,args:['scripts/ai-mcp.mjs'],env:{...process.env,KEYCHAT_BRIDGE_CONFIG:config},stderr:'pipe'});await client.connect(transport);
-  assert.ok((await client.listTools()).tools.some(x=>x.name==='keychat_send_message'));
+  const catalog=(await client.listTools()).tools;assert.ok(catalog.some(x=>x.name==='keychat_send_message'));assert.equal(catalog.find(x=>x.name==='keychat_get_message_status').annotations.readOnlyHint,true);
   const result=await client.callTool({name:'keychat_get_status',arguments:{}});assert.equal(result.isError,false);assert.equal(JSON.parse(result.content[0].text).result.authorized,true);
   await new Promise(resolve=>{browser.once('close',resolve);browser.close();});
   assert.equal((await fetch(base+'/v1/call',{method:'POST',headers,body:JSON.stringify({method:'get_status',args:{}})})).status,400);
@@ -71,7 +73,7 @@ test('local bridge and MCP enforce credentials, browser origin, scopes and revoc
 test('staging configuration rejects production resource reuse',async()=>{
  const {buildConfig}=await import('../scripts/production-config.mjs');
  const production={TURNSTILE_SITE_KEY:'production-widget',R2_BUCKET:'keychat-ciphertext'};
- assert.equal(buildConfig(production).config.vars.RELEASE,'2.2.4');
+ assert.equal(buildConfig(production).config.vars.RELEASE,'2.2.5');
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'production-widget'}),/reuse/);
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-ciphertext'}),/reuse/);
  const {config}=buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-staging-ciphertext'});
@@ -111,4 +113,18 @@ test('idle locking expires once and late activity cannot bypass the deadline',as
  idle.configure(1);now+=59000;idle.activity();now+=59000;assert.equal(idle.check(),false);now+=1001;idle.activity();assert.equal(locks,1);idle.check();assert.equal(locks,1);
  idle.configure(0);now+=3600000;idle.check();assert.equal(locks,1);assert.throws(()=>idle.configure(-1));assert.throws(()=>idle.configure(2));
  idle.configure(5);idle.stop();now+=600000;idle.check();assert.equal(locks,1);
+});
+
+test('AI delivery queries expose only own metadata under send scope and honor retention',async()=>{
+ const id='a'.repeat(32),incoming='b'.repeat(32),pending='c'.repeat(32),unknown='d'.repeat(32);
+ const message={id,from:'self',text:'SECRET_BODY',key:'SECRET_KEY',status:'delivered',receivedBy:['peer'],ts:Date.now()};
+ const c={id:'room:test',msgs:[message,{id:incoming,from:'peer',text:'PRIVATE_INCOMING',status:'received',ts:Date.now()}],outbox:new Map([[pending,{status:'queued',payload:{text:'PRIVATE_OUTBOX'}}]])};
+ const sdk=new ChatAgentSDK({account:()=> 'self',conversations:()=>new Map([[c.id,c]]),persist:async()=>{},changed:()=>{}});
+ sdk.authorize({conversationIds:[c.id],scopes:['messages:read']});await assert.rejects(sdk.execute('get_message_status',{conversationId:c.id,messageId:id}),/Permission/);
+ sdk.authorize({conversationIds:[c.id],scopes:['messages:send']});const result=await sdk.execute('get_message_status',{conversationId:c.id,messageId:id});assert.deepEqual(result,{messageId:id,status:'delivered',receivedDeviceCount:1});assert.ok(!JSON.stringify(result).includes('SECRET'));
+ assert.equal((await sdk.execute('get_message_status',{conversationId:c.id,messageId:pending})).status,'queued');
+ for(const messageId of [incoming,unknown])assert.deepEqual(await sdk.execute('get_message_status',{conversationId:c.id,messageId}),{messageId,status:'unknown',receivedDeviceCount:null});
+ await assert.rejects(sdk.execute('get_message_status',{conversationId:'room:other',messageId:id}),/not authorized/);
+ c.history=true;c.retention=1;message.ts=Date.now()-2*86400000;assert.equal((await sdk.execute('get_message_status',{conversationId:c.id,messageId:id})).status,'unknown');
+ sdk.revoke();await assert.rejects(sdk.execute('get_message_status',{conversationId:c.id,messageId:pending}),/revoked/);
 });

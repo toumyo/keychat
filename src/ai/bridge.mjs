@@ -1,3 +1,4 @@
+import {buildOpenAPI} from './openapi.mjs';
 import {createServer} from 'node:http';
 import {randomBytes,timingSafeEqual} from 'node:crypto';
 import {WebSocketServer} from 'ws';
@@ -24,12 +25,13 @@ export async function createBridge({port=8788,origin='https://chat.toumyou.com',
    if(!checkRequest(req)||!authenticate(req))return write(res,403,{error:{code:'FORBIDDEN',message:'Authenticated local clients only'}});
    if(Date.now()-windowAt>60000){windowAt=Date.now();requests=0;}if(++requests>120)return write(res,429,{error:{code:'RATE_LIMIT',message:'Rate limit exceeded'}});
    const url=new URL(req.url,'http://127.0.0.1');
+   if(req.method==='GET'&&url.pathname==='/v1/openapi.json')return write(res,200,buildOpenAPI(server.address().port));
    if(req.method==='GET'&&url.pathname==='/v1/tools')return write(res,200,{tools:AI_TOOLS});
    if(req.method==='GET'&&url.pathname==='/v1/events')return write(res,200,eventPage(Number(url.searchParams.get('cursor')||0)));
    if(req.method!=='POST'||url.pathname!=='/v1/call')return write(res,404,{error:{code:'NOT_FOUND',message:'Not found'}});
    if(!req.headers['content-type']?.startsWith('application/json'))return write(res,415,{error:{code:'CONTENT_TYPE',message:'JSON required'}});
    const chunks=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>65536){write(res,413,{error:{code:'TOO_LARGE',message:'Request too large'}});return;}chunks.push(chunk);}
-   const {method,args={}}=JSON.parse(Buffer.concat(chunks).toString());const result=await invoke(method,args);write(res,200,{result});
+   const body=JSON.parse(Buffer.concat(chunks).toString());if(!body||typeof body!=='object'||Array.isArray(body)||typeof body.method!=='string'||Object.keys(body).some(k=>!['method','args'].includes(k)))throw new Error('Invalid call envelope');const {method,args={}}=body;const result=await invoke(method,args);write(res,200,{result});
   }catch(error){write(res,400,{error:{code:'REQUEST_FAILED',message:error.message}});}
  });
  const sockets=new WebSocketServer({noServer:true,maxPayload:2*1024*1024,perMessageDeflate:false});

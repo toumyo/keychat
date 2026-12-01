@@ -1,6 +1,6 @@
 {
   "name": "keychat",
-  "version": "2.2.4",
+  "version": "2.2.5",
   "description": "Private end-to-end encrypted chat with local key protection and opt-in offline delivery",
   "private": true,
   "type": "module",
@@ -12,9 +12,10 @@
     "test:browser": "playwright test",
     "test:unit": "node --test test/unit.test.mjs test/upgrade.test.mjs",
     "test:e2e": "node test/e2e.mjs",
-    "check": "npm run build && npm test",
+    "check": "npm run build && node scripts/generate-openapi.mjs --check && npm test",
     "ai:bridge": "node scripts/ai-bridge.mjs",
-    "ai:mcp": "node scripts/ai-mcp.mjs"
+    "ai:mcp": "node scripts/ai-mcp.mjs",
+    "docs:api": "node scripts/generate-openapi.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

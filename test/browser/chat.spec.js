@@ -91,7 +91,7 @@ test('AI bridge controls the real client only within explicit grants',async({bro
   await a.locator('#settings').click();await a.locator('#aiSettings').click();await connect();const list=await call('list_conversations'),id=list.result.conversations[0].id;expect((await call('read_messages',{conversationId:id})).result.messages.some(m=>m.text==='Authorized local message')).toBe(true);
   const args={conversationId:id,text:'Sent by the authorized assistant',idempotencyKey:'browser_agent_123'};expect((await call('send_message',args)).status).toBe(400);expect((await call('read_messages',{conversationId:'room:unapproved'})).status).toBe(400);
   await a.locator('#aiRevoke').click();await expect(a.locator('#aiStatus')).toHaveText('AI disconnected');await a.locator('#aiSend').check();await connect();
-  expect((await call('send_message',args)).status).toBe(200);await expect(b.locator('#messages')).toContainText(args.text);expect((await call('send_message',args)).status).toBe(200);await expect(b.locator('.bubble').filter({hasText:args.text})).toHaveCount(1);
+  const sent=await call('send_message',args);expect(sent.status).toBe(200);await expect(b.locator('#messages')).toContainText(args.text);await expect.poll(async()=>(await call('get_message_status',{conversationId:id,messageId:sent.result.messageId})).result.status).toBe('delivered');expect((await call('send_message',args)).status).toBe(200);await expect(b.locator('.bubble').filter({hasText:args.text})).toHaveCount(1);
   await a.locator('#aiRevoke').click();await expect.poll(async()=>(await call('get_status')).status).toBe(400);
  }finally{await ca.close();await cb.close();await bridge.close();}
 });

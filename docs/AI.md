@@ -39,6 +39,7 @@ npm run ai:bridge
 | keychat_read_messages | 读取本机已有消息，单次最多 100 条 |
 | keychat_search_messages | 在获准会话中本地搜索 |
 | keychat_create_draft | 设置草稿，不发送 |
+| keychat_get_message_status | 查询自己的消息投递状态，需要该会话的发送权限；不返回正文 |
 | keychat_send_message | 发送文字，必须有发送权限 |
 | keychat_get_events | 按 cursor 读取最多 100 条事件元数据 |
 
@@ -48,6 +49,7 @@ npm run ai:bridge
 
 所有请求必须使用 `Authorization: Bearer <apiToken>`。apiToken 从受保护的配置文件读取，不放在 URL、聊天内容或日志里。
 
+- `GET /v1/openapi.json`：当前 OpenAPI 契约，同样需要 bearer token。
 - `GET /v1/tools`：工具列表和严格参数 schema。
 - `POST /v1/call`：JSON `{ "method": "list_conversations", "args": {} }`。
 - `GET /v1/events?cursor=0`：事件及下一 cursor。`reset: true` 表示旧事件已超出保留窗口。
@@ -71,3 +73,36 @@ npm run ai:bridge
 当前版本为单个浏览器连接的本机桥接；最多 32 个获准会话，浏览器工具调用 60 次/分钟，桥接 HTTP 120 次/分钟。授权和最近 50 条操作审计仅在内存；审计不记录消息正文。跨设备代理、后台无人值守机器人和多租户凭据属于后续版本。
 
 归档不会撤销 AI 权限。`list_conversations` 返回 `archived` 布尔字段；如需停止助手访问，请在 AI 设置中撤销授权。
+
+## 投递状态查询（v2.2.5）
+
+REST 方法为 `get_message_status`，MCP 工具为 `keychat_get_message_status`。参数是 `conversationId` 和 `send_message` 返回的 `messageId`。需要发送权限，只能查询授权会话中当前身份自己发出的消息；不返回正文、附件密钥或收件人地址。
+
+```json
+{
+  "method": "get_message_status",
+  "args": {
+    "conversationId": "从 list_conversations 获取",
+    "messageId": "send_message 返回的 32 位十六进制 ID"
+  }
+}
+```
+
+| status | 含义 |
+|---|---|
+| queued | 等待发送 |
+| sending | 正在尝试发送 |
+| relayed | 服务器已接收，不代表对方收到 |
+| delivered | 至少一个对方设备发回加密收件回执，不代表已读 |
+| failed | 自动发送停止，需要用户处理或重试 |
+| unknown | 当前没有保留可查询状态；不能据此判定失败或自动重发 |
+
+`receivedDeviceCount` 为已记录的设备回执数量，unknown 时为 null。关闭对端回执时可能一直显示 relayed；群聊 delivered 也不保证所有成员都收到。历史关闭、清理或保留期限到期后可能无法再查询状态。建议至少间隔 2 秒轮询，受现有 60 次/分钟工具配额限制。超时重试发送需复用原 idempotencyKey。
+
+## OpenAPI 文件
+
+可导入 [openapi.json](openapi.json)。其格式依据 [OpenAPI 3.1 规范](https://spec.openapis.org/oas/v3.1.0.html)，包含 bearer 鉴权、所有工具参数、错误响应、事件分页和状态结果定义。WebSocket 事件与浏览器配对仍见本文说明，不属于普通 HTTP 工具调用。
+
+运行 `npm run docs:api` 可重新生成。`npm run check` 会检查文件与运行时工具 schema 是否一致。自定义桥接端口时，通过带鉴权的 `/v1/openapi.json` 获取实际端口的契约。
+
+升级已有 AI 接入时，刷新网页并重启本机 bridge/MCP 进程；只刷新网页不会更新已运行的 Node 进程。

@@ -35,6 +35,12 @@ export class ChatAgentSDK {
     const limit=args.limit||50,page=rows.slice(-limit);result={messages:page.map(messageView),nextCursor:rows.length>limit?page[0].id:null,contentTrust:'untrusted'};
    }
    if(name==='create_draft'){await c.queue(async()=>{guard();c.draft=args.text;await this.persist();});result={saved:true};this.changed(c);}
+   if(name==='get_message_status'){
+    const message=c.msgs.find(m=>m.id===args.messageId&&m.from===g.address&&(!c.history||m.ts>Date.now()-c.retention*86400000));
+    const pending=c.outbox?.get(args.messageId),raw=message?.status||pending?.status;
+    const status=['queued','sending','relayed','delivered','failed'].includes(raw)?raw:'unknown';
+    result={messageId:args.messageId,status,receivedDeviceCount:status==='unknown'?null:(message?.receivedBy?.length||0)};
+   }
    if(name==='send_message'){
     if(enc.encode(args.text).length>12000)throw new Error('Message too long');
     const mid=digest(g.address+'/'+c.id+'/ai/'+args.idempotencyKey).slice(0,32),existing=c.msgs.find(m=>m.id===mid&&m.from===g.address);
