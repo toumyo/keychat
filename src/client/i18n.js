@@ -1,4 +1,15 @@
 const messages = {
+"Conversation settings":{"zh": "会话设置", "ja": "会話の設定"},
+"Pin conversation":{"zh": "置顶会话", "ja": "会話を固定"},
+"Pinned":{"zh": "已置顶", "ja": "固定済み"},
+"Muted":{"zh": "已免打扰", "ja": "通知オフ"},
+"Mute message alerts":{"zh": "消息免打扰", "ja": "メッセージ通知をオフ"},
+"Share typing status":{"zh": "向对方显示正在输入", "ja": "入力中の状態を共有"},
+"Send device receipts":{"zh": "发送设备收件回执", "ja": "端末の受信確認を送信"},
+"Hides unread badges, mention alerts and page-title alerts for this conversation. Calls and invitation push notifications are unchanged.":{"zh": "隐藏此会话的未读角标、提及提示和页面标题提醒；不影响来电及邀请推送。", "ja": "この会話の未読バッジ、メンション通知、ページタイトル通知を非表示にします。着信と招待プッシュ通知は変わりません。"},
+"Device receipts do not mean read. Disabling them keeps server delivery acknowledgements working and does not hide connection metadata.":{"zh": "设备收件不代表已读。关闭后服务器投递确认仍然工作，也不会隐藏连接元数据。", "ja": "端末の受信は既読を意味しません。無効にしてもサーバーへの配信確認は継続し、接続メタデータは隠れません。"},
+"Preferences are encrypted with your saved vault. Without a saved vault, they last only for this session.":{"zh": "已保存密钥库时，偏好会加密保存；未保存密钥库时，仅在本次登录有效。", "ja": "保存済みの保管庫がある場合、設定を暗号化して保存します。ない場合はこのセッションのみ有効です。"},
+
 "Connecting call…":{"zh": "正在连接通话…", "ja": "通話に接続中…"},
 "Call connected":{"zh": "通话已连接", "ja": "通話接続済み"},
 "Reconnecting call…":{"zh": "正在重新连接…", "ja": "再接続中…"},

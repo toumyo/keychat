@@ -95,3 +95,18 @@ test('AI bridge controls the real client only within explicit grants',async({bro
   await a.locator('#aiRevoke').click();await expect.poll(async()=>(await call('get_status')).status).toBe(400);
  }finally{await ca.close();await cb.close();await bridge.close();}
 });
+
+test('conversation privacy controls persist encrypted and suppress optional signals',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser),a=await ca.newPage(),b=await cb.newPage();
+ try{
+  await login(a,newPrivateKey(),true);await login(b,newPrivateKey(),true);const name='Privacy '+Date.now();await room(a,name,true);await room(b,name,true);
+  await a.locator('#conversationSettings').click();await a.locator('#pinConversation').check();await a.locator('#muteConversation').check();await a.locator('#shareTyping').uncheck();await a.locator('#shareReceipts').uncheck();await a.locator('#conversationSettingsForm .primary').click();await expect(a.locator('#conversationSettingsDialog')).not.toBeVisible();
+  await expect(a.locator('#convs')).toContainText('Pinned');await expect(a.locator('#convs')).toContainText('Muted');
+  await a.locator('#text').fill('Private typing');await send(b,'No device receipt');await expect(a.locator('#messages')).toContainText('No device receipt');await expect(b.locator('#messages')).toContainText('Relay accepted');await expect(b.locator('#typing')).toBeEmpty();
+  await send(a,'Still communicating');await expect(b.locator('#messages')).toContainText('Still communicating');await expect(b.locator('.message').filter({hasText:'No device receipt'})).not.toContainText('Received by a device');
+  await room(a,'Another '+Date.now());await expect(a.locator('#convs .conversation').first()).toContainText(name);
+  await send(b,'muted mention @'+await a.locator('#meAddr').textContent());await expect(a.locator('#convs .conversation').first()).toContainText('muted mention');await expect(a.locator('#notice')).not.toHaveText(/You were mentioned/);await expect(a.locator('#convs .conversation').first().locator('.badge')).toHaveCount(0);
+  await a.reload();await a.locator('#localPassword').fill('local-secret-password-123');await a.locator('#unlock').click();await expect(a.locator('#app')).toBeVisible();await a.locator('#convs .conversation').first().click();await a.locator('#conversationSettings').click();await expect(a.locator('#pinConversation')).toBeChecked();await expect(a.locator('#muteConversation')).toBeChecked();await expect(a.locator('#shareTyping')).not.toBeChecked();await expect(a.locator('#shareReceipts')).not.toBeChecked();
+  await a.locator('#shareTyping').check();await a.locator('#shareReceipts').check();await a.locator('#conversationSettingsForm .primary').click();await expect(a.locator('#conversationSettingsDialog')).not.toBeVisible();await a.locator('#text').fill('Visible typing');await expect(b.locator('#typing')).toContainText('typing');await send(b,'Device receipt enabled');await expect(b.locator('#messages')).toContainText('Received by a device');
+ }finally{await ca.close();await cb.close();}
+});

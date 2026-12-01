@@ -1,3 +1,11 @@
+# 最新交付状态
+
+v2.2.1 已发布至 https://chat.toumyou.com ，版本 eb2802b2-8d3f-4edc-aadd-4b16ca4415dd。18 项单元测试、12 项 Miniflare 检查、9 项浏览器测试通过；v2.2 CI 已通过，本次提交 CI 单独验证。本轮增加置顶、免打扰、输入与设备回执开关。此前新增用户名、加密历史/发件箱、AI Bridge/MCP、通话控制，详见 README 与 AI.md。
+
+当前后续工作按 10 包整理，见 [剩余升级清单](REMAINING.md)。下面是 v2 历史记录，其历史条目不代表当前版本限制（例如现在已有可选本机历史）。
+
+---
+
 # v2 交付记录 · 2026-12-01
 
 项目：`/Volumes/sun/opencode/keychat`。分支：`codex/security-ui-v2`。

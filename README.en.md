@@ -73,3 +73,7 @@ License: see [LICENSE](LICENSE) (BSD-style terms; original attribution retained)
 Optional public usernames are off by default. Enable them in Settings → Public username. Exact searches can send invitations; the recipient must accept. Names use 3–32 ASCII letters/digits/underscores, start with a letter, and are case-insensitive. Listings expire in 90 days; saving renews them. Released names are held for 30 days, then may be reassigned. Verify long-term identity using the chat address and safety code.
 
 Encrypted outboxes survive reload with a saved vault. Local message history is optional, encrypted in IndexedDB, and retained for 1/7/30 days (up to 2,000 messages; display/search show 100 matches). Delivery status means server acceptance or device receipt, never proof of reading. See [AI bridge / MCP setup](docs/AI.md) for explicitly scoped assistant access.
+
+## v2.2.1 conversation preferences
+
+Conversation settings now include pinning, message-alert muting, typing-status sharing and device receipts. Preferences are encrypted with the saved vault; without one they last only for the session. Muting hides badges, mentions and page-title alerts, while calls and invitation push remain unchanged. Disabling device receipts preserves server delivery acknowledgements. See [remaining work](docs/REMAINING.md).

@@ -116,14 +116,14 @@ class Conv {
   constructor(options) {
     Object.assign(this,options); this.id = this.kind+':'+this.roomId;
     this.local = { ...keypair(),session:randomId() }; this.members = new Map(); this.receivers = new Map(); this.generations = new Map(); this.seen = new Set(); this.banned = new Set();
-    this.pendingPayloads = new Map(); this.retryPayloads = []; this.revision = 0;this.outbox=new Map();this.logicalSeen=new Set();this.history=false;this.retention=7;this.draft='';
+    this.pendingPayloads = new Map(); this.retryPayloads = []; this.revision = 0;this.outbox=new Map();this.logicalSeen=new Set();this.history=false;this.retention=7;this.draft='';this.pinned=false;this.muted=false;this.shareTyping=true;this.shareReceipts=true;
     this.msgs = []; this.unread = 0; this.online = false; this.generation = 0; this.ratchet = null; this.sender = null; this.tail = Promise.resolve(); this.typing = new Map();
   }
   hello() { return { epk:this.local.pub,session:this.local.session,kind:this.kind,offline:!!this.offline,maxMembers:this.maxMembers || 32,peers:this.kind === 'dm' ? [S.me.address,this.peer].sort() : [] }; }
   connect() { clearInterval(this.flushTimer);this.flushTimer=setInterval(()=>{if(this.online&&this.outbox.size)this.queue(()=>this.flushOutbox()).catch(report);},2000); const sock=new Socket('/api/v2/room/'+this.roomId+'/ws',()=>this.hello(),d=>{if(this.sock===sock)this.queue(()=>this.onData(d)).catch(report);},true);this.sock=sock; }
   queue(fn) { const p = this.tail.then(fn); this.tail = p.catch(()=>{}); return p; }
-  export() { return {history:this.history,retention:this.retention,draft:this.draft,messages:this.history?this.msgs.filter(m=>m.ts>Date.now()-this.retention*86400000).slice(-2000):[],outbox:[...this.outbox],logicalSeen:[...this.logicalSeen].slice(-3000),revision:this.revision,kind:this.kind,title:this.title,roomId:this.roomId,peer:this.peer || null,offline:this.offline,maxMembers:this.maxMembers,root:this.root && hex(this.root),local:this.local,members:[...this.members],receivers:[...this.receivers].map(([k,v])=>[k,v.export()]),generations:[...this.generations],sender:this.sender?.export(),generation:this.generation,ratchet:this.ratchet?.export(),peerSession:this.peerSession,seen:[...this.seen].slice(-1500),banned:[...this.banned],owner:this.owner }; }
-  static restore(o) { const c = new Conv(o); c.generation=o.generation||0;c.history=!!o.history;c.retention=o.retention||7;c.draft=o.draft||'';c.msgs=o.messages||[];c.outbox=new Map(o.outbox||[]);c.logicalSeen=new Set(o.logicalSeen||[]);for(const entry of c.outbox.values()){if(!c.msgs.some(m=>m.id===entry.payload.mid))c.msgs.push({...entry.payload,id:entry.payload.mid,from:S.me.address,ts:entry.createdAt,status:entry.status});} c.root = o.root ? unhex(o.root) : null; c.local = o.local; c.members = new Map(o.members); c.receivers = new Map(o.receivers.map(([k,v])=>[k,SenderChain.restore(v)])); c.generations = new Map(o.generations); c.seen = new Set(o.seen); c.banned = new Set(o.banned); c.sender = o.sender ? SenderChain.restore(o.sender) : null; c.ratchet = o.ratchet ? DoubleRatchet.restore(o.ratchet) : null; return c; }
+  export() { return {pinned:this.pinned,muted:this.muted,shareTyping:this.shareTyping,shareReceipts:this.shareReceipts,history:this.history,retention:this.retention,draft:this.draft,messages:this.history?this.msgs.filter(m=>m.ts>Date.now()-this.retention*86400000).slice(-2000):[],outbox:[...this.outbox],logicalSeen:[...this.logicalSeen].slice(-3000),revision:this.revision,kind:this.kind,title:this.title,roomId:this.roomId,peer:this.peer || null,offline:this.offline,maxMembers:this.maxMembers,root:this.root && hex(this.root),local:this.local,members:[...this.members],receivers:[...this.receivers].map(([k,v])=>[k,v.export()]),generations:[...this.generations],sender:this.sender?.export(),generation:this.generation,ratchet:this.ratchet?.export(),peerSession:this.peerSession,seen:[...this.seen].slice(-1500),banned:[...this.banned],owner:this.owner }; }
+  static restore(o) { const c = new Conv(o); c.pinned=!!o.pinned;c.muted=!!o.muted;c.shareTyping=o.shareTyping!==false;c.shareReceipts=o.shareReceipts!==false;c.generation=o.generation||0;c.history=!!o.history;c.retention=o.retention||7;c.draft=o.draft||'';c.msgs=o.messages||[];c.outbox=new Map(o.outbox||[]);c.logicalSeen=new Set(o.logicalSeen||[]);for(const entry of c.outbox.values()){if(!c.msgs.some(m=>m.id===entry.payload.mid))c.msgs.push({...entry.payload,id:entry.payload.mid,from:S.me.address,ts:entry.createdAt,status:entry.status});} c.root = o.root ? unhex(o.root) : null; c.local = o.local; c.members = new Map(o.members); c.receivers = new Map(o.receivers.map(([k,v])=>[k,SenderChain.restore(v)])); c.generations = new Map(o.generations); c.seen = new Set(o.seen); c.banned = new Set(o.banned); c.sender = o.sender ? SenderChain.restore(o.sender) : null; c.ratchet = o.ratchet ? DoubleRatchet.restore(o.ratchet) : null; return c; }
   member(m) {
     if (!isAddress(m.address) || addressFromPub(m.pubkey) !== m.address || this.banned.has(m.address)) return false;
     if (this.kind === 'dm' && ![S.me.address,this.peer].includes(m.address)) return false;
@@ -229,7 +229,7 @@ class Conv {
     await persist();this.sock.send({t:'ack',id:p.id});
     if(p.kind==='key')return;
     if(payload.type==='hello' && this.ratchet?.cks && !this.helloReplied){this.helloReplied=true;await this.sendInternal({type:'hello-ack'});}
-    if(['text','file'].includes(payload.type)&&p.from!==S.me.address)await this.sendInternal({type:'receipt',target:sidOK(payload.mid)?payload.mid:p.id}).catch(()=>{});
+    if(this.shareReceipts&&['text','file'].includes(payload.type)&&p.from!==S.me.address)await this.sendInternal({type:'receipt',target:sidOK(payload.mid)?payload.mid:p.id}).catch(()=>{});
   }
   async displayPayload(p,payload,history = false) {
     if(payload.type==='receipt'){const m=this.msgs.find(x=>x.id===payload.target&&x.from===S.me.address);if(m){m.status='delivered';m.receivedBy=[...new Set([...(m.receivedBy||[]),p.from])];}return;}
@@ -245,8 +245,8 @@ class Conv {
     aiConnection.emit({type:'message',conversationId:this.id,messageId:mid});
     this.msgs=this.msgs.filter(m=>!this.history||m.ts>Date.now()-this.retention*86400000).slice(-(this.history?2000:500));
     if (S.active !== this.id && p.from !== S.me.address) this.unread++;
-    if (p.from !== S.me.address && payload.text?.toLowerCase().includes('@'+S.me.address.toLowerCase())) toast(t('You were mentioned')+' · '+this.title);
-    if (document.hidden && p.from !== S.me.address) document.title = '● KeyChat';
+    if (!this.muted && p.from !== S.me.address && payload.text?.toLowerCase().includes('@'+S.me.address.toLowerCase())) toast(t('You were mentioned')+' · '+this.title);
+    if (!this.muted && document.hidden && p.from !== S.me.address) document.title = '● KeyChat';
   }
   async sendInternal(payload) {
     if (!this.online) throw new Error(t('Disconnected'));
@@ -337,12 +337,13 @@ function render() { if (queued) return; queued = true; requestAnimationFrame(()=
 function draw() {
   if (!S.me) return;
   const list = $('#convs'); list.replaceChildren(); const search = $('#search').value.toLowerCase();
-  for (const c of S.convs.values()) {
+  for (const c of [...S.convs.values()].sort((a,b)=>Number(b.pinned)-Number(a.pinned))) {
     const title = c.kind === 'dm' ? nameOf(c.peer) : c.title;
     if (!title.toLowerCase().includes(search)) continue;
     const button = el('button','conversation'+(c.id === S.active ? ' selected' : '')); button.append(avatar(c.peer || c.roomId));
     const info = el('span','conversation-info'); info.append(el('strong','',title),el('small','',c.msgs.at(-1)?.text?.slice(0,45) || (c.offline ? t('Offline delivery · 24h') : t('Live only')))); button.append(info);
-    if (c.unread) button.append(el('span','badge',String(c.unread))); button.onclick = ()=>activate(c.id); list.append(button);
+    if(c.pinned||c.muted)info.append(el('small','', [c.pinned?t('Pinned'):'',c.muted?t('Muted'):''].filter(Boolean).join(' · ')));
+    if (c.unread&&!c.muted) button.append(el('span','badge',String(c.unread))); button.onclick = ()=>activate(c.id); list.append(button);
   }
   const c = S.convs.get(S.active); $('#empty').hidden = !!c; $('#chat').hidden = !c; if (!c) return;
   $('#chatTitle').textContent = c.kind === 'dm' ? nameOf(c.peer) : c.title;
@@ -422,7 +423,7 @@ function bind() {
   $('#dmForm').onsubmit = run(()=>openDM($('#dmAddr').value.trim(),$('#dmOffline').checked));
   $('#sendForm').onsubmit = run(async()=>{ const text = $('#text').value.trim(),c = S.convs.get(S.active); if (!c || !text) return; if (enc.encode(text).length > LIMITS.maxPlain) throw new Error(t('Message too long')); await c.sendPayload({ type:'text',text,replyTo:S.reply });S.reply=null;$('#replyBar').hidden=true;c.draft='';await persist(); $('#text').value = ''; $('#text').focus(); });
   let lastTyped = 0;
-  let draftTimer;$('#text').oninput = ()=>{ const c = S.convs.get(S.active);if(c){c.draft=$('#text').value;clearTimeout(draftTimer);draftTimer=setTimeout(()=>persist().catch(report),400);} if (c && Date.now()-lastTyped > 3000) { lastTyped = Date.now(); c.sendPayload({ type:'typing' }).catch(()=>{}); } };
+  let draftTimer;$('#text').oninput = ()=>{ const c = S.convs.get(S.active);if(c){c.draft=$('#text').value;clearTimeout(draftTimer);draftTimer=setTimeout(()=>persist().catch(report),400);} if (c && c.shareTyping && Date.now()-lastTyped > 3000) { lastTyped = Date.now(); c.sendPayload({ type:'typing' }).catch(()=>{}); } };
   $('#text').onkeydown = e=>{ if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#sendForm').requestSubmit(); } };
   $('#emoji').onclick = ()=>{ $('#text').value += ' 😊'; $('#text').focus(); };
   $('#mention').onclick = ()=>{ $('#membersDialog').showModal(); const c = S.convs.get(S.active); const a = [...c.members.keys()].find(x=>x !== S.me.address); if (a) { $('#text').value += '@'+a+' '; $('#membersDialog').close(); $('#text').focus(); } };
@@ -448,6 +449,8 @@ function bind() {
   $('#disableNotifications').onclick = run(async()=>{ await S.inbox.request('unpush'); const sub = await (await navigator.serviceWorker.ready).pushManager.getSubscription(); await sub?.unsubscribe(); toast(t('Notifications disabled')); });
   $('#cancelReply').onclick=()=>{S.reply=null;$('#replyBar').hidden=true;};
   $('#messageSearch').oninput=render;
+  $('#conversationSettings').onclick=()=>{const c=S.convs.get(S.active);if(!c)return;for(const [id,key]of [['pinConversation','pinned'],['muteConversation','muted'],['shareTyping','shareTyping'],['shareReceipts','shareReceipts']])$('#'+id).checked=c[key];$('#conversationSettingsDialog').showModal();};
+  $('#conversationSettingsForm').onsubmit=run(async()=>{const c=S.convs.get(S.active);if(!c)return;for(const [id,key]of [['pinConversation','pinned'],['muteConversation','muted'],['shareTyping','shareTyping'],['shareReceipts','shareReceipts']])c[key]=$('#'+id).checked;await persist();$('#conversationSettingsDialog').close();render();});
   $('#historySettings').onclick=()=>{const c=S.convs.get(S.active);if(!c)return;$('#keepHistory').checked=c.history;$('#historyDays').value=String(c.retention);$('#historyDialog').showModal();};
   $('#historyForm').onsubmit=run(async()=>{const c=S.convs.get(S.active);if(!S.vault)throw new Error(t('Save a local vault first'));c.history=$('#keepHistory').checked;c.retention=Number($('#historyDays').value);await persist();$('#historyDialog').close();render();});
   $('#clearHistory').onclick=run(async()=>{const c=S.convs.get(S.active);c.msgs=c.msgs.filter(m=>c.outbox.has(m.id));await persist();$('#historyDialog').close();render();});
