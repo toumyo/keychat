@@ -71,7 +71,7 @@ test('local bridge and MCP enforce credentials, browser origin, scopes and revoc
 test('staging configuration rejects production resource reuse',async()=>{
  const {buildConfig}=await import('../scripts/production-config.mjs');
  const production={TURNSTILE_SITE_KEY:'production-widget',R2_BUCKET:'keychat-ciphertext'};
- assert.equal(buildConfig(production).config.vars.RELEASE,'2.2.2');
+ assert.equal(buildConfig(production).config.vars.RELEASE,'2.2.3');
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'production-widget'}),/reuse/);
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-ciphertext'}),/reuse/);
  const {config}=buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-staging-ciphertext'});
@@ -104,4 +104,11 @@ test('invitation rules reject blocked and unknown senders before delivery or pus
  await update({mode:'none',blocked:[],allowed:[from]});assert.equal((await ping()).delivered,false);
  const before=await storage.get('invite-policy');await channel.service(ws,{address:to,channel:'room:x'},{id:randomId(),op:'privacy_set',policy:{mode:'all',blocked:[],allowed:[]}});assert.deepEqual(await storage.get('invite-policy'),before);
  assert.equal(permitsInvite({mode:'known',blocked:[from],allowed:[from]},from),false);
+});
+
+test('idle locking expires once and late activity cannot bypass the deadline',async()=>{
+ const {IdleLock}=await import('../src/client/idle-lock.js');let now=1000,locks=0;const idle=new IdleLock(()=>locks++,()=>now);
+ idle.configure(1);now+=59000;idle.activity();now+=59000;assert.equal(idle.check(),false);now+=1001;idle.activity();assert.equal(locks,1);idle.check();assert.equal(locks,1);
+ idle.configure(0);now+=3600000;idle.check();assert.equal(locks,1);assert.throws(()=>idle.configure(-1));assert.throws(()=>idle.configure(2));
+ idle.configure(5);idle.stop();now+=600000;idle.check();assert.equal(locks,1);
 });

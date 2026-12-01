@@ -1,4 +1,11 @@
 const messages = {
+"Auto-lock after inactivity":{"zh": "闲置后自动锁定", "ja": "操作がない場合に自動ロック"},
+"Off":{"zh": "关闭", "ja": "オフ"},
+"1 minute":{"zh": "1 分钟", "ja": "1分"},
+"5 minutes":{"zh": "5 分钟", "ja": "5分"},
+"30 minutes":{"zh": "30 分钟", "ja": "30分"},
+"Requires a saved vault. Locking ends calls and AI access. Incoming messages and AI activity do not reset the timer. Suspended browsers check again when resumed.":{"zh": "需先保存本地密钥库。锁定会结束通话和 AI 访问。收到消息或 AI 操作不会重置计时；浏览器被挂起时会在恢复后再次检查。", "ja": "保存済みの保管庫が必要です。ロック時に通話とAIアクセスを終了します。受信やAI操作ではタイマーを延長しません。ブラウザーが停止していた場合は再開時に確認します。"},
+
 "Invitation not delivered; the recipient may be offline or not accepting invitations":{"zh":"邀请未送达，对方可能离线或暂不接受邀请","ja":"招待は届いていません。相手がオフラインか、招待を受け付けていない可能性があります。"},
 "People and invitations":{"zh": "联系人与邀请", "ja": "相手と招待"},
 "Who can invite me":{"zh": "谁可以邀请我", "ja": "招待を許可する相手"},

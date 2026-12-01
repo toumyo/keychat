@@ -1,3 +1,4 @@
+import {IdleLock,LOCK_MINUTES} from './idle-lock.js';
 import {defaultInvitePolicy,normalizeInvitePolicy,permitsInvite} from '../shared/invite-policy.js';
 import { ChatAgentSDK } from './ai-sdk.js';
 import { AgentConnection } from './ai-connection.js';
@@ -15,7 +16,7 @@ import { t, setLanguage, localize } from './i18n.js';
 const $ = s=>document.querySelector(s);
 const el = (tag,cls,text)=>{ const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 const short = a=>a.slice(0,6)+'…'+a.slice(-4);
-const S = { priv:null, me:null, vault:null, convs:new Map(), active:null, names:{}, ens:new Map(), inbox:null, config:null, save:Promise.resolve(), invites:new Set(), lock:null, storageFault:false, profile:null, reply:null, privacy:defaultInvitePolicy(), privacyReady:Promise.resolve(false) };
+const S = { priv:null, me:null, vault:null, convs:new Map(), active:null, names:{}, ens:new Map(), inbox:null, config:null, save:Promise.resolve(), invites:new Set(), lock:null, storageFault:false, profile:null, reply:null, privacy:defaultInvitePolicy(), privacyReady:Promise.resolve(false),autoLockMinutes:0,locking:false };
 const nameOf = a=>S.names[a] || S.ens.get(a) || short(a);
 function toast(text) { $('#notice').textContent = text; $('#notice').hidden = false; clearTimeout(toast.timer); toast.timer = setTimeout(()=>$('#notice').hidden = true,6000); }
 const report = e=>toast(e?.message || String(e));
@@ -37,7 +38,7 @@ async function human(action) {
 }
 function persist() {
   if (!S.priv) return Promise.resolve();
-  const state = JSON.parse(JSON.stringify({ schema:2,address:S.me.address,names:S.names,privacy:S.privacy,convs:[...S.convs.values()].map(c=>c.export()) }));
+  const state = JSON.parse(JSON.stringify({ schema:2,address:S.me.address,names:S.names,privacy:S.privacy,autoLockMinutes:S.autoLockMinutes,convs:[...S.convs.values()].map(c=>c.export()) }));
   const key = S.vault;
   const namesKey = kdf(unhex(S.priv),enc.encode(S.me.address),'local-aliases');
   S.save = S.save.catch(()=>{}).then(async()=>{
@@ -58,7 +59,7 @@ async function login(priv,key = null) {
   let saved;
   try { saved = key ? await loadState(key) : null; if (saved && saved.address !== me.address) throw new Error('Vault identity mismatch'); }
   catch (error) { S.lock?.(); S.lock = null; throw error; }
-  S.priv = priv; S.me = me; S.vault = key; S.storageFault=false;
+  S.priv = priv; S.me = me; S.vault = key; S.storageFault=false;S.locking=false;S.autoLockMinutes=key&&LOCK_MINUTES.includes(saved?.autoLockMinutes)?saved.autoLockMinutes:0;
   $('#privInput').value = ''; $('#localPassword').value = ''; $('#login').hidden = true; $('#app').hidden = false;
   $('#meAddr').textContent = me.address; $('#meAvatar').replaceChildren(avatar(me.address));
   S.names = saved?.names || {};S.privacy=saved?.privacy?normalizeInvitePolicy(saved.privacy):defaultInvitePolicy();
@@ -70,26 +71,30 @@ async function login(priv,key = null) {
   for (const data of saved?.convs || []) { const c = Conv.restore(data); S.convs.set(c.id,c); c.connect(); }
   S.active = S.convs.keys().next().value || null;
   if (S.active) document.body.classList.add('chatting');
-  render();
+  idleLock.configure(S.autoLockMinutes);$('#autoLockMinutes').value=String(S.autoLockMinutes);render();
 }
 async function logout() {
-  try { await persist(); } catch(error) { report(error); }
+  if(S.locking||!S.me)return;S.locking=true;idleLock.stop();
+  // Hide sensitive UI and revoke live capabilities before waiting for disk I/O.
+  $('#app').hidden=true;for(const d of document.querySelectorAll('dialog[open]'))d.close();
+  $('#privateBackup').textContent='';$('#text').value='';$('#messages').replaceChildren();
   aiConnection.disconnect();calls.close();
   for (const c of S.convs.values()) {clearInterval(c.flushTimer);c.sock?.close();} S.inbox?.close();
+  try { await persist(); } catch(error) { report(error); }
   for (const d of document.querySelectorAll('dialog[open]')) d.close();
   S.convs.clear(); S.inbox = null; S.priv = null; S.me = null; S.vault = null; S.active = null; S.names = {};S.privacy=defaultInvitePolicy(); S.ens.clear(); S.invites.clear(); S.lock?.(); S.lock = null;
   $('#invites').replaceChildren(); $('#messages').replaceChildren(); $('#privateBackup').textContent = ''; $('#app').hidden = true; $('#login').hidden = false;
-  document.body.classList.remove('chatting'); renderVault();
+  document.body.classList.remove('chatting');S.locking=false;S.autoLockMinutes=0;document.title='KeyChat'; renderVault();
 }
 class Socket {
   constructor(path,hello,handler,needsHuman = false) { Object.assign(this,{path,hello,handler,needsHuman}); this.closed = false; this.retry = 0; this.pending = new Map(); this.open().catch(report); }
   async open() {
-    if (this.closed || !S.me) return;
+    if (this.closed || !S.me || S.locking) return;
     const token = this.needsHuman ? await human('room') : '';
-    if (this.closed || !S.me) return;
+    if (this.closed || !S.me || S.locking) return;
     const ws = this.ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://')+location.host+this.path+(token ? '?token='+encodeURIComponent(token) : ''));
     ws.onmessage = e=>{
-      if(this.closed||!S.me)return;
+      if(this.closed||!S.me||S.locking)return;
       let d; try { d = JSON.parse(e.data); } catch { return; }
       if (d.t === 'challenge') {
         const expected = this.path.includes('/room/') ? 'room:'+this.path.split('/')[4] : 'inbox:'+S.me.address;
@@ -122,7 +127,7 @@ class Conv {
   }
   hello() { return { epk:this.local.pub,session:this.local.session,kind:this.kind,offline:!!this.offline,maxMembers:this.maxMembers || 32,peers:this.kind === 'dm' ? [S.me.address,this.peer].sort() : [] }; }
   connect() { clearInterval(this.flushTimer);this.flushTimer=setInterval(()=>{if(this.online&&this.outbox.size)this.queue(()=>this.flushOutbox()).catch(report);},2000); const sock=new Socket('/api/v2/room/'+this.roomId+'/ws',()=>this.hello(),d=>{if(this.sock===sock)this.queue(()=>this.onData(d)).catch(report);},true);this.sock=sock; }
-  queue(fn) { const p = this.tail.then(fn); this.tail = p.catch(()=>{}); return p; }
+  queue(fn) { const p = this.tail.then(()=>{if(S.locking||!S.me)throw new Error(t('Messaging paused'));return fn();}); this.tail = p.catch(()=>{}); return p; }
   export() { return {pinned:this.pinned,muted:this.muted,shareTyping:this.shareTyping,shareReceipts:this.shareReceipts,history:this.history,retention:this.retention,draft:this.draft,messages:this.history?this.msgs.filter(m=>m.ts>Date.now()-this.retention*86400000).slice(-2000):[],outbox:[...this.outbox],logicalSeen:[...this.logicalSeen].slice(-3000),revision:this.revision,kind:this.kind,title:this.title,roomId:this.roomId,peer:this.peer || null,offline:this.offline,maxMembers:this.maxMembers,root:this.root && hex(this.root),local:this.local,members:[...this.members],receivers:[...this.receivers].map(([k,v])=>[k,v.export()]),generations:[...this.generations],sender:this.sender?.export(),generation:this.generation,ratchet:this.ratchet?.export(),peerSession:this.peerSession,seen:[...this.seen].slice(-1500),banned:[...this.banned],owner:this.owner }; }
   static restore(o) { const c = new Conv(o); c.pinned=!!o.pinned;c.muted=!!o.muted;c.shareTyping=o.shareTyping!==false;c.shareReceipts=o.shareReceipts!==false;c.generation=o.generation||0;c.history=!!o.history;c.retention=o.retention||7;c.draft=o.draft||'';c.msgs=o.messages||[];c.outbox=new Map(o.outbox||[]);c.logicalSeen=new Set(o.logicalSeen||[]);for(const entry of c.outbox.values()){if(!c.msgs.some(m=>m.id===entry.payload.mid))c.msgs.push({...entry.payload,id:entry.payload.mid,from:S.me.address,ts:entry.createdAt,status:entry.status});} c.root = o.root ? unhex(o.root) : null; c.local = o.local; c.members = new Map(o.members); c.receivers = new Map(o.receivers.map(([k,v])=>[k,SenderChain.restore(v)])); c.generations = new Map(o.generations); c.seen = new Set(o.seen); c.banned = new Set(o.banned); c.sender = o.sender ? SenderChain.restore(o.sender) : null; c.ratchet = o.ratchet ? DoubleRatchet.restore(o.ratchet) : null; return c; }
   member(m) {
@@ -176,7 +181,7 @@ class Conv {
   packet(kind,to = null) { return { v:2,t:'packet',id:randomId(),from:S.me.address,to,ts:Date.now(),sid:this.local.session,kind }; }
   async transmit(p,body,guard=()=>{}) {
     Object.assign(p,body); p.sig = signPersonal(packetMessage(location.host,this.roomId,p),S.priv);
-    this.seen.add(p.id); this.trimSeen(); await persist(); if(S.storageFault)throw new Error(t('Messaging paused'));guard();this.sock.send(p); return p;
+    this.seen.add(p.id); this.trimSeen(); await persist(); if(S.storageFault||S.locking)throw new Error(t('Messaging paused'));guard();this.sock.send(p); return p;
   }
   trimSeen() { while (this.seen.size > 1500) this.seen.delete(this.seen.values().next().value); }
   async rotate() {
@@ -260,7 +265,7 @@ class Conv {
     const encrypted = await chain.send(text,context(this.roomId,p),{ revision:this.revision }); await this.transmit(p,encrypted,()=>{if(this.kind==='dm'&&S.privacy.blocked.includes(this.peer)&&!['hello','hello-ack'].includes(payload.type))throw new Error(t('Unblock this person before messaging'));});
     if (['text','file','reaction'].includes(payload.type)) await this.displayPayload(p,payload); render(); return true;
   }
-  ready() {return !(this.kind==='dm'&&S.privacy.blocked.includes(this.peer))&&this.online&&!S.storageFault&&(this.kind==='dm'?!!this.ratchet?.cks:!!this.sender);}
+  ready() {return !S.locking&&!(this.kind==='dm'&&S.privacy.blocked.includes(this.peer))&&this.online&&!S.storageFault&&(this.kind==='dm'?!!this.ratchet?.cks:!!this.sender);}
   updateStatus(id,status) {const m=this.msgs.find(m=>m.id===id&&m.from===S.me.address);if(m&&m.status!=='delivered')m.status=status;}
   async accepted(entry) {this.outbox.delete(entry.payload.mid);this.updateStatus(entry.payload.mid,'relayed');await persist();}
   async enqueue(payload,guard=()=>{}) {
@@ -344,7 +349,7 @@ function activate(id) {S.reply=null;$('#replyBar').hidden=true;$('#messageSearch
 let queued = false;
 function render() { if (queued) return; queued = true; requestAnimationFrame(()=>{ queued = false; draw(); }); }
 function draw() {
-  if (!S.me) return;
+  if (!S.me||S.locking) return;
   const list = $('#convs'); list.replaceChildren(); const search = $('#search').value.toLowerCase();
   for (const c of [...S.convs.values()].sort((a,b)=>Number(b.pinned)-Number(a.pinned))) {
     const title = c.kind === 'dm' ? nameOf(c.peer) : c.title;
@@ -400,7 +405,7 @@ const calls = new Calls({ show:(local,remote)=>{ $('#callPanel').hidden = false;
   const box = el('div','invite call-invite'); box.append(el('span','',nameOf(conv.peer)+' · '+t(msg.video ? 'Incoming video call' : 'Incoming voice call')));
   const yes = el('button','primary',t('Accept')),no = el('button','quiet',t('Decline')); yes.onclick = ()=>{ box.remove(); accept(true); }; no.onclick = ()=>{ box.remove(); accept(false); }; box.append(yes,no); $('#invites').append(box); setTimeout(()=>box.remove(),60000);
 } });
-const agentSDK=new ChatAgentSDK({account:()=>S.me?.address,conversations:()=>S.convs,persist,changed:c=>{if(S.active===c.id)$('#text').value=c.draft;render();}});
+const agentSDK=new ChatAgentSDK({account:()=>S.locking?null:S.me?.address,conversations:()=>S.convs,persist,changed:c=>{if(S.active===c.id)$('#text').value=c.draft;render();}});
 const aiConnection=new AgentConnection(agentSDK,connected=>{$('#aiStatus').textContent=t(connected?'AI connected':'AI disconnected');});
 setInterval(()=>{if(agentSDK.grant&&!agentSDK.status().authorized)aiConnection.disconnect();},1000);
 async function lookupPublicProfile(value) {
@@ -425,6 +430,8 @@ function showPrivacy(){
   $('#inviteMode').value=S.privacy.mode;const list=$('#blockedPeople');list.replaceChildren();
   for(const address of S.privacy.blocked){const row=el('div','button-row'),label=el('code','address',address),button=el('button','secondary',t('Unblock'));button.type='button';button.onclick=run(async()=>{await savePrivacy({...S.privacy,blocked:S.privacy.blocked.filter(a=>a!==address)});showPrivacy();});row.append(label,button);list.append(row);}
 }
+const idleLock=new IdleLock(()=>{logout().catch(report);});
+setInterval(()=>idleLock.check(),1000);
 function bind() {
   $('#genBtn').onclick = ()=>{ $('#privInput').value = newPrivateKey(); $('#loginHint').textContent = t('Back up this private key before continuing.'); };
   $('#showKey').onclick = ()=>$('#privInput').type = $('#privInput').type === 'password' ? 'text' : 'password';
@@ -486,14 +493,16 @@ function bind() {
   $('#privacySettings').onclick=run(async()=>{if(!await S.privacyReady)throw new Error(t('Disconnected'));showPrivacy();$('#blockAddress').value=S.convs.get(S.active)?.peer||'';$('#privacyDialog').showModal();});
   $('#privacyForm').onsubmit=run(async()=>{const mode=$('#inviteMode').value,allowed=mode==='known'?[...new Set([...S.convs.values()].filter(c=>c.kind==='dm').map(c=>c.peer))]:S.privacy.allowed;await savePrivacy({...S.privacy,mode,allowed});$('#privacyDialog').close();});
   $('#blockPerson').onclick=run(async()=>{const value=$('#blockAddress').value.trim();if(!isAddress(value))throw new Error(t('Invalid chat address'));const address=toChecksum(value);if(address===S.me.address)throw new Error(t('Choose another identity'));await savePrivacy({...S.privacy,blocked:[...new Set([...S.privacy.blocked,address])]});$('#blockAddress').value='';showPrivacy();});
+  $('#autoLockMinutes').onchange=run(async()=>{const minutes=Number($('#autoLockMinutes').value);if(minutes&&!S.vault){$('#autoLockMinutes').value=String(S.autoLockMinutes);throw new Error(t('Save a local vault first'));}if(!LOCK_MINUTES.includes(minutes))return;S.autoLockMinutes=minutes;await persist();idleLock.configure(minutes);});
+  for(const event of ['pointerdown','keydown','touchstart'])window.addEventListener(event,e=>{if(S.me&&!S.locking){if(idleLock.check()){e.preventDefault();e.stopImmediatePropagation();return;}idleLock.activity();}else if(S.locking){e.preventDefault();e.stopImmediatePropagation();}},{capture:true,passive:false});
   $('#settings').onclick = ()=>$('#settingsDialog').showModal(); $('#search').oninput = render;
   $('#theme').onchange = ()=>{ document.documentElement.dataset.theme = $('#theme').value; localStorage.setItem('keychat.theme',$('#theme').value); };
   $('#language').onchange = ()=>{ setLanguage($('#language').value); localize(); renderVault(); render(); };
   $('#back').onclick = ()=>document.body.classList.remove('chatting');
   for (const button of document.querySelectorAll('[data-close]')) button.onclick = ()=>button.closest('dialog').close();
   window.addEventListener('offline',()=>{for(const c of S.convs.values()){c.online=false;c.sock?.close();}S.inbox?.close();render();});
-  window.addEventListener('online',()=>{if(!S.me||S.storageFault)return;connectInbox();for(const c of S.convs.values())if(!c.online)c.connect();});
-  document.addEventListener('visibilitychange',()=>{ if (!document.hidden) document.title = 'KeyChat'; });
+  window.addEventListener('online',()=>{if(!S.me||S.locking||S.storageFault)return;connectInbox();for(const c of S.convs.values())if(!c.online)c.connect();});
+  document.addEventListener('visibilitychange',()=>{idleLock.check(); if (!document.hidden) document.title = 'KeyChat'; });
 }
 async function init() {
   const r = await fetch('/api/v2/config'); S.config = await r.json();

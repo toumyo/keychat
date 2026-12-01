@@ -81,3 +81,7 @@ Conversation settings now include pinning, message-alert muting, typing-status s
 ## v2.2.2 people and invitations
 
 Settings → People and invitations controls who may invite you (anyone, existing private conversations, nobody) and blocked chat addresses. Rules are stored as server-visible address metadata to filter offline invitations and push. Blocking suppresses new private content/calls and stops new sends, including AI sends; shared groups and existing history are unchanged. Unblocking resumes new messages without restoring suppressed content or automatically retrying pending sends. Messages already in transit cannot be recalled.
+
+## v2.2.3 automatic locking
+
+Settings offers opt-in auto-lock after 1/5/15/30 minutes without local interaction. A saved vault is required. Locking hides sensitive UI before storage completes, stops calls and revokes AI grants. Incoming messages and AI requests do not extend the timer. Browser suspension can delay execution; the deadline is checked again on visibility changes and before accepting further input. This is not an operating-system lock or a guarantee of JavaScript memory erasure.

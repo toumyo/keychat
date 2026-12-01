@@ -123,3 +123,15 @@ test('blocked private messages stay hidden across reload and unblocking preserve
   await send(a,'Reply after unblocking');await expect(b.locator('#messages')).toContainText('Reply after unblocking');
  }finally{await ca.close();await cb.close();}
 });
+
+test('auto-lock hides private UI, revokes AI and restores encrypted history after unlock',async({browser})=>{
+ const {createBridge}=await import('../../src/ai/bridge.mjs');const bridge=await createBridge({port:0,origin:'http://127.0.0.1:8791'});const c=await context(browser),a=await c.newPage();
+ const call=async()=>fetch('http://127.0.0.1:'+bridge.port+'/v1/call',{method:'POST',headers:{Authorization:'Bearer '+bridge.apiToken,'Content-Type':'application/json'},body:JSON.stringify({method:'get_status',args:{}})});
+ try{
+  await login(a,newPrivateKey(),true);await room(a,'Idle '+Date.now(),true);await a.locator('#historySettings').click();await a.locator('#keepHistory').check();await a.locator('#historyForm .primary').click();await expect(a.locator('#historyDialog')).not.toBeVisible();await send(a,'History survives locking');
+  await a.locator('#settings').click();await a.locator('#aiSettings').click();await a.locator('#aiPort').fill(String(bridge.port));await a.locator('#aiPairCode').fill(bridge.browserToken);await a.locator('#aiForm .primary').click();await expect(a.locator('#aiStatus')).toHaveText('AI connected');expect((await call()).status).toBe(200);await a.locator('#aiDialog [data-close]').click();
+  await a.locator('#autoLockMinutes').selectOption('1');await a.locator('#backupKey').click();await expect(a.locator('#privateBackup')).not.toBeEmpty();
+  await a.clock.install();await a.clock.fastForward(61000);await expect(a.locator('#login')).toBeVisible();await expect(a.locator('#app')).not.toBeVisible();await expect(a.locator('#backupDialog')).not.toBeVisible();await expect(a.locator('#privateBackup')).toBeEmpty();await expect(a.locator('#messages')).toBeEmpty();await expect.poll(async()=>(await call()).status).toBe(400);
+  await a.locator('#localPassword').fill('local-secret-password-123');await a.locator('#unlock').click();await expect(a.locator('#messages')).toContainText('History survives locking');await a.locator('#settings').click();await expect(a.locator('#autoLockMinutes')).toHaveValue('1');
+ }finally{await c.close();await bridge.close();}
+});
