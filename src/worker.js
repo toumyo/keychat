@@ -14,7 +14,7 @@ export default {
     if (p[1] !== 'v2') return json({ error:'Please reload: KeyChat v2 required' },426);
     const origin = request.headers.get('Origin');
     if (origin && origin !== u.origin) return json({ error:'Origin rejected' },403);
-    if (p[2] === 'config') return json({ version:2, turnstile:env.TURNSTILE_SITE_KEY || '', local:env.LOCAL_DEV === 'true' && ['localhost','127.0.0.1'].includes(u.hostname), pushKey:env.VAPID_PUBLIC_KEY || '', files:!!env.FILES_BUCKET, turn:!!env.TURN_KEY_ID });
+    if (p[2] === 'config') return json({ version:2,release:env.RELEASE||'2.2.0',deployment:env.VERSION_INFO?.id||'local',environment:env.ENVIRONMENT||'development',features:{calls:env.CALLS_ENABLED!=='false',directory:env.DIRECTORY_ENABLED!=='false',aiBridge:env.AI_BRIDGE_ENABLED!=='false'}, turnstile:env.TURNSTILE_SITE_KEY || '', local:env.LOCAL_DEV === 'true' && ['localhost','127.0.0.1'].includes(u.hostname), pushKey:env.VAPID_PUBLIC_KEY || '', files:!!env.FILES_BUCKET&&env.FILES_ENABLED!=='false', turn:!!env.TURN_KEY_ID&&!!env.TURN_KEY_API_TOKEN });
     try {
       if (p[2] === 'file' && idOK(p[3]) && p.length === 4 && ['PUT','GET'].includes(request.method)) return fileStub(env,p[3]).fetch(internal(request,'',request.method === 'PUT' ? 'upload' : 'download'));
       if (!['room','inbox'].includes(p[2]) || p.length !== 5 || !['ws','ping'].includes(p[4])) return json({ error:'Not found' },404);
@@ -37,7 +37,7 @@ export class Gate {
   constructor(state) { this.state = state; }
   async fetch(req) {
     const params = new URL(req.url).searchParams, key = params.get('key'), now = Date.now();
-    const quota = params.get('quota'), windowMs = ['file','ice'].includes(quota) ? 3600000 : 60000, limit = quota === 'file' ? 20 : quota === 'ice' ? 12 : 30;
+    const quota = params.get('quota'), windowMs = ['file','ice','profile','lookup'].includes(quota) ? 3600000 : 60000, limit = quota === 'file' ? 20 : quota === 'ice' ? 12 : quota === 'profile' ? 10 : quota === 'lookup' ? 120 : 30;
     const ok = await this.state.storage.transaction(async tx => {
       const v = await tx.get(key) || { at:now, n:0 };
       if (now-v.at >= windowMs) { v.at = now; v.n = 0; }
@@ -88,34 +88,37 @@ export class Channel {
     if (d.kind === 'group' && d.header.revision !== config.revision) return this.send(ws,{t:'error',error:'Membership changed',id:d.id,revision:config.revision});
     const replay = 'replay:'+hash(packetMessage(m.host,m.channel.slice(5),d));
     const idKey = 'id:'+d.id;
-    if (await this.state.storage.get(replay) || await this.state.storage.get(idKey)) return this.send(ws,{ t:'error', error:'Replay rejected', id:d.id });
+    const accepted = await this.state.storage.get(idKey);
+    if (await this.state.storage.get(replay) || accepted) return this.send(ws,{ t:'error', error:'Replay rejected', id:d.id, accepted:!!accepted?.accepted && accepted.hash === replay && accepted.from === m.address && accepted.sid === m.hello.session });
     const expires = d.ts + LIMITS.maxSkewMs;
-    await this.state.storage.put({ [replay]:expires, [idKey]:Date.now()+LIMITS.ttl });
-    await this.schedule(Math.min(expires,Date.now()+LIMITS.ttl));
     if (d.kind === 'control') {
       const { action, target } = d.header;
       if (action === 'kick' && config.owner === m.address && isAddress(target) && target !== m.address) {
+        await this.state.storage.put({[replay]:expires,[idKey]:{expires:Date.now()+LIMITS.ttl}});await this.schedule(expires);
         config.banned.push(toChecksum(target)); config.banned = [...new Set(config.banned)];
         if (config.banned.length > 128) return this.send(ws,{ t:'error', error:'Ban limit reached' });
         await this.state.storage.put('config',config);
         this.broadcast(d); await this.removeMember(toChecksum(target),'kicked');
-      } else if (action === 'leave') { this.broadcast(d); await this.removeMember(m.address,'left'); }
+      } else if (action === 'leave') { await this.state.storage.put({[replay]:expires,[idKey]:{expires:Date.now()+LIMITS.ttl}});await this.schedule(expires); this.broadcast(d); await this.removeMember(m.address,'left'); }
       return;
     }
     if (config.kind === 'dm' && d.kind !== 'dm' || config.kind === 'room' && !['key','group'].includes(d.kind)) return;
     const members = await this.members();
     if (d.to && !members.some(v=>v.address === d.to)) return;
-    if (config.offline && ['group','dm','key'].includes(d.kind)) {
-      const entries = await this.state.storage.list({ prefix:'msg:' });
-      if (entries.size >= LIMITS.maxHistory) return this.send(ws,{ t:'error', error:'Offline queue full', id:d.id });
-      const recipients = members.filter(x=>x.address !== m.address && (!d.to || x.address === d.to)).map(x=>({ address:x.address, session:x.hello.session }));
-      if (recipients.length) {
-        const seq = (await this.state.storage.get('seq') || 0)+1;
-        await this.state.storage.put('seq',seq);
-        await this.state.storage.put('msg:'+String(seq).padStart(12,'0'),{ packet:d, recipients, expires:Date.now()+LIMITS.ttl });
-        await this.schedule(Date.now()+LIMITS.ttl);
+    const recipients = members.filter(x=>x.address !== m.address && (!d.to || x.address === d.to)).map(x=>({ address:x.address, session:x.hello.session }));
+    const committed = await this.state.storage.transaction(async tx=>{
+      if (config.offline && recipients.length) {
+        const entries = await tx.list({prefix:'msg:'});
+        if(entries.size >= LIMITS.maxHistory) return false;
+        const seq=(await tx.get('seq') || 0)+1;
+        await tx.put('seq',seq);
+        await tx.put('msg:'+String(seq).padStart(12,'0'),{packet:d,recipients,expires:Date.now()+LIMITS.ttl});
       }
-    }
+      await tx.put({[replay]:expires,[idKey]:{expires:Date.now()+LIMITS.ttl,accepted:true,hash:replay,from:m.address,sid:m.hello.session}});
+      return true;
+    });
+    if(!committed) return this.send(ws,{t:'error',error:'Offline queue full',id:d.id});
+    await this.schedule(Math.min(expires,Date.now()+LIMITS.ttl));
     this.broadcast(d,d.to); this.send(ws,{ t:'sent', id:d.id });
   }
   async auth(ws,m,d) {
@@ -172,13 +175,20 @@ export class Channel {
     if (!sidOK(d.id)) return;
     try {
       let result;
-      if (['ice','file'].includes(d.op)) {
+      if (['ice','file','profile','lookup'].includes(d.op)) {
         const key = hash('service/'+m.address+'/'+d.op), gate = this.env.GATE.get(this.env.GATE.idFromName(key.slice(0,2)));
         const allowed = await gate.fetch(new Request('https://internal/check?key='+key+'&quota='+d.op));
         if (!allowed.ok) throw new Error('Service quota exceeded; try again later');
       }
-      if (d.op === 'ice' && m.channel.startsWith('room:')) result = await iceServers(this.env);
+      if (['profile','profile_get','lookup'].includes(d.op) && m.channel.startsWith('inbox:')) {
+        if (this.env.DIRECTORY_ENABLED==='false')throw new Error('Directory temporarily unavailable');
+        if (!this.env.DIRECTORY) throw new Error('Directory unavailable');
+        if (d.op === 'profile' && !await turnstile(new Request('https://'+m.host),this.env,d.token,'profile')) throw new Error('Verification required');
+        const r=await this.env.DIRECTORY.get(this.env.DIRECTORY.idFromName('public-v1')).fetch(new Request('https://internal/',{method:'POST',body:JSON.stringify({op:d.op==='profile'?'set':d.op==='profile_get'?'get':'lookup',address:m.address,host:m.host,profile:d.profile,sig:d.sig,username:d.username})}));
+        result=await r.json();if(!r.ok)throw new Error(result.error);
+      } else if (d.op === 'ice' && m.channel.startsWith('room:')) {if(this.env.CALLS_ENABLED==='false')throw new Error('Calls temporarily unavailable');result = await iceServers(this.env);}
       else if (d.op === 'file' && m.channel.startsWith('room:')) {
+        if(this.env.FILES_ENABLED==='false')throw new Error('Uploads temporarily unavailable');
         const id = token(); const r = await fileStub(this.env,id).fetch(new Request('https://internal/?action=prepare&id='+id));
         result = await r.json(); if (!r.ok) throw new Error(result.error);
       } else if (d.op === 'push' && m.channel.startsWith('inbox:')) {
@@ -232,7 +242,7 @@ export class Channel {
   alarm() { return this.serial(async()=>{
     const now = Date.now(); let next = Infinity;
     for (const [key,v] of await this.state.storage.list()) {
-      let expires = key.startsWith('replay:') || key.startsWith('id:') ? v : key.startsWith('ping:') ? v+LIMITS.maxSkewMs : v?.expires;
+      let expires = key.startsWith('replay:') || key.startsWith('id:') ? (typeof v === 'number' ? v : v.expires) : key.startsWith('ping:') ? v+LIMITS.maxSkewMs : v?.expires;
       if (!expires) continue;
       if (expires <= now) {
         if (key.startsWith('member:') && this.state.getWebSockets().some(s=>s.deserializeAttachment()?.address === v.address)) { v.expires = now+LIMITS.ttl; await this.state.storage.put(key,v); next = Math.min(next,v.expires); continue; }

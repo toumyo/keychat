@@ -9,7 +9,7 @@ import { signPersonal } from '../src/shared/eth.js';
 import { loginMessage,helloMessage,packetMessage,inviteMessage } from '../src/shared/protocol.js';
 const temp = await mkdtemp(join(tmpdir(),'keychat-e2e-'));
 await build({entryPoints:['src/runtime.js'],outfile:join(temp,'worker.mjs'),bundle:true,format:'esm',platform:'browser',external:['cloudflare:workers']});
-const mf = new Miniflare(convertV4MiniflareOptions({modules:true,script:await readFile(join(temp,'worker.mjs'),'utf8'),compatibilityDate:'2026-11-01',bindings:{LOCAL_DEV:'true'},durableObjects:{ROOMS:{className:'Channel',useSQLite:true},FILES:{className:'FileObject',useSQLite:true},GATE:{className:'Gate',useSQLite:true}},r2Buckets:['FILES_BUCKET']}));
+const mf = new Miniflare(convertV4MiniflareOptions({modules:true,script:await readFile(join(temp,'worker.mjs'),'utf8'),compatibilityDate:'2026-11-01',bindings:{LOCAL_DEV:'true'},durableObjects:{ROOMS:{className:'Channel',useSQLite:true},FILES:{className:'FileObject',useSQLite:true},GATE:{className:'Gate',useSQLite:true},DIRECTORY:{className:'Directory',useSQLite:true}},r2Buckets:['FILES_BUCKET']}));
 const clients=[];let checks=0;const ok = (name)=>{checks++;console.log('PASS',name);};
 function wait(c,predicate,timeout=5000) { const found=c.events.find(predicate); if(found)return Promise.resolve(found); return new Promise((resolve,reject)=>{const timer=setTimeout(()=>{c.waiters=c.waiters.filter(x=>x!==entry);reject(new Error('Timed out waiting for event; got '+JSON.stringify(c.events)));},timeout);const entry={predicate,resolve:d=>{clearTimeout(timer);resolve(d);}};c.waiters.push(entry);}); }
 async function client(priv,channel,options={}) {

@@ -8,7 +8,7 @@
 
 给 bucket 添加 **1 天删除**的 lifecycle 规则作为清理后备。文件 DO alarm 同时负责按 24 小时删除，Worker 在到期后立即拒绝下载。物理删除可能稍晚于过期时间。
 
-在 Turnstile 创建 widget，允许 `chat.toumyou.com`，保存 site key 与 secret key。前端按 `room`、`invite` 两个 action 获取 token，后端校验 action、hostname、success。不要用测试密钥上线。
+在 Turnstile 创建 widget，允许 `chat.toumyou.com`，保存 site key 与 secret key。前端按 `room`、`invite`、`profile` 三个 action 获取 token，后端校验 action、hostname、success。不要用测试密钥上线。
 
 ## 2. GitHub Actions
 
@@ -89,3 +89,13 @@ npx wrangler secret put TURN_KEY_API_TOKEN --config wrangler.production.json
 使用两个真实设备检查 Turnstile、相同房间、私聊安全码、离线解锁、附件过期；在一台移动网络设备和一台家庭网络设备之间验证 TURN 通话；在各支持设备实际验证 Passkey PRF 与后台通知。自动测试覆盖本地浏览器/模拟服务，不替代这些外部平台验收。
 
 参考：[Workers Actions](https://github.com/cloudflare/wrangler-action)、[Turnstile 服务端验证](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/)、[R2 lifecycle](https://developers.cloudflare.com/r2/buckets/object-lifecycles/)、[TURN 凭据](https://developers.cloudflare.com/realtime/turn/generate-credentials/)。
+
+## v2.2 发布说明
+
+新增 Directory 使用 migration `v3`；保留原迁移。已有 v2 身份与会话可继续使用，本地旧快照在成功写入加密 IndexedDB 后迁移。升级前备份身份；所有客户端刷新以获得新功能。新增类迁移可能限制直接回滚到缺少该类的旧版本，应优先使用保留绑定和迁移的修复版本，不删除数据类。
+
+生产配置包含 RELEASE、VERSION_INFO 和功能开关 FILES_ENABLED / CALLS_ENABLED / DIRECTORY_ENABLED / AI_BRIDGE_ENABLED。设置为字符串 false 并重新部署可关闭相应入口；AI 页面开关在刷新后生效，已配对用户仍可主动撤销。已上传文件仍按原到期规则可下载。
+
+预览配置生成：设置 KEYCHAT_DEPLOY_TARGET=staging，以及独立的 STAGING_TURNSTILE_SITE_KEY、STAGING_DOMAIN、STAGING_R2_BUCKET；推送需独立 STAGING_VAPID_PUBLIC_KEY / STAGING_VAPID_SUBJECT。运行 production-config.mjs 将生成 wrangler.staging.json，并拒绝复用已知生产资源。必须另行创建这些资源、配置对应 Worker secrets，才能部署预览站；生成配置不代表资源已创建。
+
+发布后运行 `node scripts/smoke.mjs https://chat.toumyou.com`，核对版本、功能开关和跨域/旧版接口拒绝行为。CI 缺少专用 CLOUDFLARE_API_TOKEN 时明确跳过部署并记录警告；本机 Wrangler 登录不能代替 GitHub 的部署凭据。

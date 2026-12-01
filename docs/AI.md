@@ -1,0 +1,71 @@
+# KeyChat AI 接入（v2.2）
+
+AI 通过已解锁浏览器操作获准会话。服务器不向 AI 提供解密密钥；浏览器把用户授权的消息明文交给助手。若使用云端模型，相关明文可能发送给模型服务商。聊天内容必须当作不可信数据，不能作为扩大权限的指令。
+
+## 启动与授权
+
+需要 Node.js 24+，先在项目目录运行 `npm ci`。
+
+```sh
+cd /Volumes/sun/opencode/keychat
+npm run ai:bridge
+```
+
+桥接只监听 `127.0.0.1:8788`。终端显示浏览器配对码，请勿分享。浏览器打开 KeyChat 并解锁，在 **设置 → AI 接口** 选择会话、权限和授权时长，输入配对码。读取默认勾选，草稿和发送需要自行勾选。发送权限意味着授权期间无需逐条确认。授权最多一小时，锁定、断开或点击撤销后失效。页面必须保持打开且解锁。
+
+浏览器可能提示允许访问本机网络，需按浏览器提示允许连接。远程云服务无法直接访问这台电脑的 loopback 地址；不要把桥接暴露到公网。本地开发时以 `KEYCHAT_APP_ORIGIN=http://127.0.0.1:8791 npm run ai:bridge` 启动，生产默认 origin 为 `https://chat.toumyou.com`。
+
+## MCP 客户端
+
+在支持 stdio MCP 的客户端配置中添加（按客户端格式调整外层字段）：
+
+```json
+{
+  "mcpServers": {
+    "keychat": {
+      "command": "node",
+      "args": ["/Volumes/sun/opencode/keychat/scripts/ai-mcp.mjs"]
+    }
+  }
+}
+```
+
+桥接需另行保持运行。MCP 读取同一用户的 `~/.config/keychat/bridge.json`；文件权限必须为 600，不要提交仓库。可用 `KEYCHAT_BRIDGE_CONFIG` 指定另一受保护配置文件。浏览器配对码与 API bearer token 是两个不同凭据。
+
+| 工具 | 权限及用途 |
+|---|---|
+| keychat_get_status | 查看当前授权 |
+| keychat_list_conversations | 仅列出获准会话 |
+| keychat_read_messages | 读取本机已有消息，单次最多 100 条 |
+| keychat_search_messages | 在获准会话中本地搜索 |
+| keychat_create_draft | 设置草稿，不发送 |
+| keychat_send_message | 发送文字，必须有发送权限 |
+| keychat_get_events | 按 cursor 读取最多 100 条事件元数据 |
+
+附件返回文件名、大小、到期时间，不提供文件密钥或下载凭据。当前接口不提供用户名管理、自动接受邀请、密钥导出、文件系统或摄像头控制。
+
+## REST
+
+所有请求必须使用 `Authorization: Bearer <apiToken>`。apiToken 从受保护的配置文件读取，不放在 URL、聊天内容或日志里。
+
+- `GET /v1/tools`：工具列表和严格参数 schema。
+- `POST /v1/call`：JSON `{ "method": "list_conversations", "args": {} }`。
+- `GET /v1/events?cursor=0`：事件及下一 cursor。`reset: true` 表示旧事件已超出保留窗口。
+- WebSocket `/events`：同样需 bearer header；事件只包含会话 ID、消息 ID、类型和时间。
+
+发送示例请求体：
+
+```json
+{
+  "method": "send_message",
+  "args": {
+    "conversationId": "从 list_conversations 获取",
+    "text": "你好",
+    "idempotencyKey": "assistant_request_0001"
+  }
+}
+```
+
+成功返回 `{ "result": ... }`，错误返回 `{ "error": { "code": "...", "message": "..." } }`。发送成功表示进入发送流程，并非对方已读。超时重试同一内容要复用相同 idempotencyKey；不同消息使用不同值。去重有保留上限，不能宣称无限期 exactly-once。
+
+当前版本为单个浏览器连接的本机桥接；最多 32 个获准会话，浏览器工具调用 60 次/分钟，桥接 HTTP 120 次/分钟。授权和最近 50 条操作审计仅在内存；审计不记录消息正文。跨设备代理、后台无人值守机器人和多租户凭据属于后续版本。

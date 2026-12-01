@@ -5,7 +5,11 @@ compatibility_date = "2026-11-01"
 directory = "./public"
 binding = "ASSETS"
 run_worker_first = ["/api/*"]
+[version_metadata]
+binding = "VERSION_INFO"
 [vars]
+RELEASE = "2.2.0"
+ENVIRONMENT = "development"
 LOCAL_DEV = "false"
 # Configure TURNSTILE_SITE_KEY before production deployment; admission fails closed otherwise.
 # TURNSTILE_SITE_KEY = "..."
@@ -35,3 +39,10 @@ new_sqlite_classes = ["FileObject", "Gate"]
 # [[routes]]
 # pattern = "chat.toumyou.com"
 # custom_domain = true
+
+[[durable_objects.bindings]]
+name = "DIRECTORY"
+class_name = "Directory"
+[[migrations]]
+tag = "v3"
+new_sqlite_classes = ["Directory"]

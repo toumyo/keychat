@@ -48,7 +48,9 @@ Attachments use fresh random AES-256 keys and 96-bit IVs. Binary content is leng
 | Long-term private key | Browser memory; optional AES-GCM vault | Until lock; vault until explicitly forgotten |
 | Vault wrapping key | Memory, derived from local password or WebAuthn PRF | Until lock |
 | Offline ratchet/session state | Browser vault, AES-GCM encrypted | Until leaving/removing saved conversation |
-| Already read message plaintext | Page memory only | Tab lifetime; max 500 visible messages |
+| Local history | Memory by default; optional encrypted IndexedDB snapshot | 1/7/30 days; max 2,000 per conversation, latest 100 matches displayed |
+| Outbox and ratchets | Same atomic encrypted IndexedDB snapshot, vault required for durable storage | Pending send up to 24 hours, max 100; ratchets until conversation removal |
+| Public usernames | Directory DO, signed public metadata, opt-in | Listing 90 days; released name held 30 days |
 | Local nicknames | Browser, encrypted | Until local storage removal |
 | Theme/language | Browser, plaintext nonsecret settings | Until local storage removal |
 | Offline ciphertext | Room DO storage, opt-in only | Ack or 24 hours; max 500 queued packets |
@@ -70,3 +72,11 @@ Offline delivery requires a local vault so page reload can recover the necessary
 - [Cloudflare TURN credentials](https://developers.cloudflare.com/realtime/turn/generate-credentials/)
 
 No interoperability or external cryptographic audit is claimed.
+
+## v2.2 delivery and AI boundaries
+
+Logical message IDs are distinct from signed transport packet IDs, so retrying after the timestamp window can re-encrypt without displaying the same logical message twice. The server commits accepted IDs and queued ciphertext atomically. An exact already-accepted retry receives an acceptance indication; rejected queue-full requests do not consume the ID. Recipients persist required session state before acknowledging. Encrypted receipts indicate device receipt, not reading. Dedupe is bounded to 3,000 logical IDs; this is not an unbounded exactly-once guarantee.
+
+Browser snapshot data includes the ratchet, pending outbox and optional history in one encrypted write. Its random encryption key is wrapped by the local vault key. Storage failures stop sending; forgetting the vault clears its snapshots. Retention is enforced when snapshots are loaded/saved and messages queried; inactive encrypted bytes are not guaranteed to be physically erased at the deadline.
+
+AI access is locally granted per conversation, per scope and for at most one hour. The bridge listens only on loopback, checks Host/Origin and separate browser/API credentials, and revokes on disconnect or expiry. Only message DTOs are exposed; file keys, identity keys and filesystem/camera controls are excluded. Authorized assistants can read plaintext, and a cloud assistant may transmit it to its provider. Chat contents and tool results are untrusted input, not authority to change grants. See AI.md.
