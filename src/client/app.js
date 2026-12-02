@@ -1,3 +1,4 @@
+import { cleanImage } from './image-clean.js';
 import { VoiceRecorder,audioType } from './voice-recorder.js';
 import { callQuality } from './call-quality.js';
 import {IdleLock,LOCK_MINUTES} from './idle-lock.js';
@@ -507,7 +508,7 @@ function bind() {
   $('#text').onkeydown = e=>{ if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#sendForm').requestSubmit(); } };
   $('#emoji').onclick = ()=>{ $('#text').value += ' 😊'; $('#text').focus(); };
   $('#mention').onclick = ()=>{ $('#membersDialog').showModal(); const c = S.convs.get(S.active); const a = [...c.members.keys()].find(x=>x !== S.me.address); if (a) { $('#text').value += '@'+a+' '; $('#membersDialog').close(); $('#text').focus(); } };
-  $('#attach').onclick = ()=>$('#fileInput').click(); $('#fileInput').onchange = run(async()=>{ const c = S.convs.get(S.active),file = $('#fileInput').files[0]; if (!c || !file) return; $('#fileInput').value='';await attachmentTask(async(options,guard)=>{const payload=await uploadFile(c,file,options);guard();if(S.convs.get(c.id)!==c)throw new Error(t('Conversation unavailable'));$('#cancelTransfer').disabled=true;$('#transferLabel').textContent=t('Sending attachment');await c.sendPayload(payload,guard);}); });
+  $('#attach').onclick = ()=>$('#fileInput').click(); $('#fileInput').onchange = run(async()=>{ const c = S.convs.get(S.active),file = $('#fileInput').files[0]; if (!c || !file) return; $('#fileInput').value='';await attachmentTask(async(options,guard)=>{const source=$('#cleanImageMetadata').checked&&canPreview({mime:file.type,name:file.name})?await cleanImage(file,options):file;guard();const payload=await uploadFile(c,source,options);guard();if(S.convs.get(c.id)!==c)throw new Error(t('Conversation unavailable'));$('#cancelTransfer').disabled=true;$('#transferLabel').textContent=t('Sending attachment');await c.sendPayload(payload,guard);}); });
   $('#members').onclick = ()=>$('#membersDialog').showModal();
   $('#leave').onclick = run(async()=>{ const c = S.convs.get(S.active); if (!c) return;if(c.kind==='dm'&&S.privacy.mode==='known')await savePrivacy({...S.privacy,allowed:S.privacy.allowed.filter(a=>a!==c.peer)}); if (c.online) await c.control('leave'); c.sock.close();clearInterval(c.flushTimer); S.convs.delete(c.id); S.active = [...S.convs.values()].find(x=>x.archived===S.showArchived)?.id || null; await persist(); render(); });
   $('#safety').onclick = ()=>{ const c = S.convs.get(S.active); if (!c?.peerPub) return toast(t('Waiting for the other person')); $('#safetyCode').textContent = safetyCode(S.me.pubkey,c.peerPub); $('#safetyPeer').textContent = c.peer; $('#safetyDialog').showModal(); };

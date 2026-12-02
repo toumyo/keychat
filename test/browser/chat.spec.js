@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { test,expect } from '@playwright/test';
 import { newPrivateKey,accountOf } from '../../src/client/crypto.js';
 let contextNumber=0;
@@ -186,5 +187,15 @@ test('voice messages require review, use encrypted attachments and discard captu
  await a.locator('#recordVoice').click();await expect(a.locator('#voiceState')).toHaveText('Recording voice');await expect(a.locator('#voiceSend')).toBeDisabled();await a.waitForTimeout(800);await a.locator('#voiceStop').click();await expect(a.locator('#voiceSend')).toBeEnabled();await expect(b.locator('.file-card')).toHaveCount(0);await a.locator('#voiceSend').click();await expect(b.locator('.file-card')).toHaveCount(1);await b.getByRole('button',{name:'Play voice message',exact:true}).click();await expect(b.locator('#audioPreviewDialog')).toBeVisible();await expect.poll(()=>b.locator('#audioPlayer').evaluate(v=>v.readyState)).toBeGreaterThan(0);await b.locator('#audioPreviewDialog [data-close]').click();await expect(b.locator('#audioPlayer')).not.toHaveAttribute('src');
  await a.evaluate(()=>{const original=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);navigator.mediaDevices.getUserMedia=async options=>{const stream=await original(options);window.voiceTestStream=stream;return stream;};});
  await a.locator('#settings').click();await a.locator('#autoLockMinutes').selectOption('1');await a.locator('#settingsDialog [data-close]').click();await a.locator('#recordVoice').click();await expect(a.locator('#voiceState')).toHaveText('Recording voice');await a.clock.install();await a.clock.fastForward(61000);await expect(a.locator('#login')).toBeVisible();expect(await a.evaluate(()=>window.voiceTestStream.getTracks().every(t=>t.readyState==='ended'))).toBe(true);await expect(a.locator('#voiceDialog')).toBeHidden();await expect(a.locator('#voicePlayer')).not.toHaveAttribute('src');await expect(b.locator('.file-card')).toHaveCount(1);
+ }finally{await ca.close();await cb.close();}
+});
+
+test('optional image cleanup removes embedded metadata and original filename before encryption',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser),a=await ca.newPage(),b=await cb.newPage();
+ try{await login(a,newPrivateKey());await login(b,newPrivateKey());const name='Metadata '+Date.now();await room(a,name);await room(b,name);
+ const jpeg=await a.evaluate(()=>{const canvas=document.createElement('canvas');canvas.width=16;canvas.height=12;canvas.getContext('2d').fillRect(0,0,16,12);return Array.from(Uint8Array.from(atob(canvas.toDataURL('image/jpeg').split(',')[1]),c=>c.charCodeAt(0)));});
+ const metadata=Buffer.from('PRIVATE_LOCATION_METADATA'),length=metadata.length+2,comment=Buffer.concat([Buffer.from([255,254,length>>8,length&255]),metadata]);const source=Buffer.concat([Buffer.from(jpeg.slice(0,2)),comment,Buffer.from(jpeg.slice(2))]);
+ await a.locator('#settings').click();await a.locator('#cleanImageMetadata').check();await a.locator('#settingsDialog [data-close]').click();await a.locator('#fileInput').setInputFiles({name:'private-location.jpg',mimeType:'image/jpeg',buffer:source});await expect(b.locator('.file-card')).toContainText('image.jpg');const downloaded=b.waitForEvent('download');await b.locator('.file-card').click();const download=await downloaded;expect(download.suggestedFilename()).toBe('image.jpg');const bytes=await readFile(await download.path());expect(bytes.includes(metadata)).toBe(false);expect(bytes[0]).toBe(255);expect(bytes[1]).toBe(216);
+ await b.getByRole('button',{name:'Preview image',exact:true}).click();await expect.poll(()=>b.locator('#previewImage').evaluate(v=>v.naturalWidth)).toBe(16);
  }finally{await ca.close();await cb.close();}
 });

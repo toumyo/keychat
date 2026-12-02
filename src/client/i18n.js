@@ -1,4 +1,8 @@
 const messages = {
+"Remove metadata from PNG/JPEG before sending":{"zh": "发送 PNG/JPEG 前移除元数据", "ja": "PNG/JPEG の送信前にメタデータを削除"},
+"Re-encodes images up to 4096 pixels per side and uses a generic filename. JPEG quality may change. Visible text is not removed.":{"zh": "重新编码每边不超过 4096 像素的图片并使用通用文件名。JPEG 画质可能变化，不会移除画面中的文字。", "ja": "各辺4096ピクセル以下の画像を再エンコードし、一般的なファイル名を使用します。JPEG の画質が変わる場合があります。画像内の文字は削除しません。"},
+"Image cleanup failed":{"zh": "图片元数据清理失败", "ja": "画像メタデータの削除に失敗しました"},
+
 "Record voice message":{"zh": "录制语音消息", "ja": "音声メッセージを録音"},
 "Stop recording":{"zh": "停止录音", "ja": "録音を停止"},
 "Send voice message":{"zh": "发送语音消息", "ja": "音声メッセージを送信"},
