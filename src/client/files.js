@@ -1,3 +1,4 @@
+import {readFileParts} from './file-parts.js';
 import { random, b64, unb64, aesKey, enc } from './crypto.js';
 import { LIMITS, idOK } from '../shared/protocol.js';
 const MAX_CIPHER=LIMITS.maxFile+4096+16;
@@ -29,6 +30,7 @@ export async function uploadFile(conv,file,options={}) {
  }finally{secret.fill(0);raw.fill(0);padded.fill(0);}
 }
 export async function readAttachment(m,options={}) {
+ if(m.format==='parts-v1')return readFileParts(m,options);
  if(!idOK(m.fileId)||unb64(m.key).length!==32||unb64(m.iv).length!==12||!Number.isSafeInteger(m.size)||m.size<0||m.size>LIMITS.maxFile)throw new Error('Invalid attachment');
  if(!Number.isFinite(m.expires)||m.expires<=Date.now())throw new Error('Attachment expired');
  progress(options,'Downloading encrypted attachment');const r=await fetch('/api/v2/file/'+m.fileId,{signal:options.signal});if(!r.ok)throw new Error('Attachment expired or unavailable');

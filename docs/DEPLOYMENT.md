@@ -103,3 +103,9 @@ npx wrangler secret put TURN_KEY_API_TOKEN --config wrangler.production.json
 ## 版本发布约定
 
 每版更新 package.json、锁文件、RELEASE、生产冒烟期望值和生成的 OpenAPI，并在 CHANGELOG.md 记录变化与限制。PR 检查全部通过后合并 main，从 main 对应提交部署并做生产冒烟验证。记录实际 Cloudflare version ID 后创建不可移动的 vX.Y.Z 标签及 GitHub Release；说明包含功能、验证、部署版本和未完成项。历史补录必须注明，不能冒充原发布时间。不要把发布只留在开发分支上。
+
+## v2.3 rollout and rollback
+
+No new DO class or migration is required. Deploy compatible Worker and assets together and ask both peers to refresh after ending active calls/recordings. New multipart attachments and edit/retraction events are not understood by old clients. Existing monolithic attachments remain readable.
+
+Do not blindly restore the pre-v2.3 Worker: its FileObject cannot serve or clean multipart keys correctly. Keep the new file handler and TTL cleanup when applying a forward fix or disabling uploads. Older clients also omit newly added local contacts, archives and resume-plan fields when saving; export history and preserve the current vault before any deliberate downgrade. The one-day R2 lifecycle is only a cleanup backstop, not a substitute for compatible code.

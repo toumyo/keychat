@@ -1,6 +1,6 @@
 {
   "name": "keychat",
-  "version": "2.2.6",
+  "version": "2.3.0",
   "description": "Private end-to-end encrypted chat with local key protection and opt-in offline delivery",
   "private": true,
   "type": "module",
@@ -24,6 +24,7 @@
     "dompurify": "3.5.0",
     "ethers": "6.17.0",
     "marked": "18.3.0",
+    "qrcode": "1.5.4",
     "ws": "8.23.1",
     "zod": "4.6.7"
   },

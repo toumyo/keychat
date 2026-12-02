@@ -1,6 +1,7 @@
 import { randomId } from './crypto.js';
+import { CallMedia } from './call-media.js';
 export class Calls {
-  constructor({show,ask,end,status=()=>{}}){Object.assign(this,{show,ask,end,status});this.pc=null;this.pending=[];this.generation=0;this.receiveTail=Promise.resolve();}
+  constructor({show,ask,end,status=()=>{},mediaChanged=()=>{}}){Object.assign(this,{show,ask,end,status,mediaChanged});this.pc=null;this.pending=[];this.generation=0;this.receiveTail=Promise.resolve();}
   async prepare(conv,id,video){
     if(conv.kind!=='dm')throw new Error('Calls require a private conversation');
     const generation=this.generation;this.conv=conv;this.id=id;this.outgoing=[];this.signaled=false;this.restarts=0;this.remoteRestart=0;
@@ -9,7 +10,8 @@ export class Calls {
     const stream=await navigator.mediaDevices.getUserMedia({audio:true,video:!!video});
     if(generation!==this.generation){stream.getTracks().forEach(t=>t.stop());throw new Error('Call cancelled');}
     this.stream=stream;const pc=this.pc=new RTCPeerConnection({iceServers});stream.getTracks().forEach(t=>pc.addTrack(t,stream));
-    pc.ontrack=e=>{if(this.pc===pc)this.show(stream,e.streams[0]);};
+    this.media=new CallMedia(pc,stream,{changed:state=>{if(this.pc===pc){this.show(state.stream,null);this.mediaChanged(state);}},failed:()=>{if(this.pc===pc)this.hangup('Call failed. Check network or TURN configuration.').catch(()=>{});}});
+    pc.ontrack=e=>{if(this.pc===pc)this.show(this.media.preview,e.streams[0]);};
     pc.onicecandidate=e=>{if(!e.candidate||this.pc!==pc)return;const payload={type:'call',action:'ice',id,candidate:e.candidate.toJSON()};if(!this.signaled)this.outgoing.push(payload);else conv.sendPayload(payload).catch(()=>{if(this.pc===pc)this.close('Call failed. Check network or TURN configuration.');});};
     pc.onconnectionstatechange=()=>{
       if(this.pc!==pc)return;const state=pc.connectionState;
@@ -17,7 +19,7 @@ export class Calls {
       if(state==='disconnected'){this.status('Reconnecting call…');clearTimeout(this.reconnectTimer);this.reconnectTimer=setTimeout(()=>this.restart().catch(()=>this.close('Call failed. Check network or TURN configuration.')),8000);}
       if(state==='failed')this.restart().catch(()=>this.close('Call failed. Check network or TURN configuration.'));
     };
-    this.show(stream,null);this.deadline(pc);
+    this.show(stream,null);this.media.notify();this.deadline(pc);
   }
   deadline(pc){clearTimeout(this.timeout);this.timeout=setTimeout(()=>{if(this.pc===pc&&pc.connectionState!=='connected')this.hangup('Call failed. Check network or TURN configuration.').catch(()=>{});},60000);}
   async announce(payload){const pc=this.pc;await this.conv.sendPayload(payload);if(this.pc!==pc)return;this.signaled=true;for(const item of this.outgoing.splice(0))await this.conv.sendPayload(item);}
@@ -64,7 +66,7 @@ export class Calls {
       pc.restartIce();await pc.setLocalDescription(await pc.createOffer({iceRestart:true}));await this.announce({type:'call',action:'reoffer',id:this.id,revision:this.restarts,sdp:pc.localDescription.toJSON()});this.deadline(pc);
     }finally{this.restarting=false;}
   }
-  toggle(kind){const tracks=this.stream?.getTracks().filter(t=>t.kind===kind)||[];if(!tracks.length)return false;const enabled=!tracks[0].enabled;tracks.forEach(t=>t.enabled=enabled);return enabled;}
+  toggle(kind){if(kind==='video'&&this.media?.display)return false;const tracks=this.stream?.getTracks().filter(t=>t.kind===kind)||[];if(!tracks.length)return false;const enabled=!tracks[0].enabled;tracks.forEach(t=>t.enabled=enabled);return enabled;}
   async hangup(reason){const c=this.conv,id=this.id;this.close(reason);if(c)await c.sendPayload({type:'call',action:'end',id});}
-  close(reason){++this.generation;clearTimeout(this.timeout);clearTimeout(this.reconnectTimer);this.stream?.getTracks().forEach(t=>t.stop());this.pc?.close();this.pc=null;this.stream=null;this.conv=null;this.incoming=null;this.pending=[];this.outgoing=[];this.offering=false;this.restarting=false;this.end(reason);}
+  close(reason){++this.generation;clearTimeout(this.timeout);clearTimeout(this.reconnectTimer);this.media?.close();this.media=null;this.stream?.getTracks().forEach(t=>t.stop());this.pc?.close();this.pc=null;this.stream=null;this.conv=null;this.incoming=null;this.pending=[];this.outgoing=[];this.offering=false;this.restarting=false;this.end(reason);}
 }

@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { test,expect } from '@playwright/test';
 import { newPrivateKey,accountOf } from '../../src/client/crypto.js';
 let contextNumber=0;
@@ -20,6 +21,29 @@ test('group chat, safe Markdown, attachments, themes, translations and mobile',a
  await a.locator('#back').click();await expect(a.locator('.sidebar')).toBeVisible();expect(errors).toEqual([]);
  }finally{await ca.close();await cb.close();}
 });
+test('login waits for authenticated inbox before advertising a live session',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser),a=await ca.newPage(),b=await cb.newPage(),B=newPrivateKey();
+ try{
+  await login(a,newPrivateKey());
+  await b.addInitScript(()=>{
+   const NativeWebSocket=window.WebSocket;
+   window.WebSocket=class extends NativeWebSocket {
+    send(data){
+     if(this.url.includes('/inbox/')&&JSON.parse(data).t==='auth'){
+      window.releaseInboxAuthentication=()=>super.send(data);return;
+     }
+     super.send(data);
+    }
+   };
+  });
+  await b.goto('/');await b.locator('#privInput').fill(B);await b.locator('.login-submit').click();
+  await expect.poll(()=>b.evaluate(()=>typeof window.releaseInboxAuthentication)).toBe('function');
+  await expect(b.locator('#app')).toBeHidden();
+  await b.evaluate(()=>window.releaseInboxAuthentication());await expect(b.locator('#app')).toBeVisible();
+  await a.locator('#newDM').click();await a.locator('#dmAddr').fill(accountOf(B).address);await a.locator('#dmForm button.primary').click();
+  await b.locator('#invites button.primary').click();await expect(b.locator('#send')).toBeEnabled({timeout:15000});
+ }finally{await ca.close();await cb.close();}
+});
 test('authenticated DM double-ratchet handshake, safety code and encrypted aliases',async({browser})=>{
  const ca=await context(browser),cb=await context(browser);const a=await ca.newPage(),b=await cb.newPage();const A=newPrivateKey(),B=newPrivateKey();
  try{await login(a,A);await login(b,B);
@@ -34,7 +58,17 @@ test('authenticated DM double-ratchet handshake, safety code and encrypted alias
  await expect.poll(()=>b.locator('#remoteVideo').evaluate(v=>v.videoWidth),{timeout:15000}).toBeGreaterThan(0);
  await expect.poll(()=>a.locator('#remoteVideo').evaluate(v=>v.videoWidth),{timeout:15000}).toBeGreaterThan(0);
  await a.locator('#callMute').click();expect(await a.locator('#localVideo').evaluate(v=>v.srcObject.getAudioTracks()[0].enabled)).toBe(false);await a.locator('#callMute').click();await a.locator('#callCamera').click();expect(await a.locator('#localVideo').evaluate(v=>v.srcObject.getVideoTracks()[0].enabled)).toBe(false);await a.locator('#callCamera').click();await a.locator('#callReconnect').click();await expect(a.locator('#callStatus')).toHaveText('Call connected',{timeout:15000});
+ // Synthetic capture verifies WebRTC replacement; native OS picker still needs real-device acceptance.
+ await a.evaluate(()=>{navigator.mediaDevices.getDisplayMedia=async()=>{const canvas=document.createElement('canvas');canvas.width=320;canvas.height=180;const ctx=canvas.getContext('2d');ctx.fillStyle='#ff0000';ctx.fillRect(0,0,320,180);window.testScreen=canvas.captureStream(15);window.testScreenCanvas=canvas;return window.testScreen;};});
+ await a.locator('#callShare').click();await expect(a.locator('#callShare')).toHaveText('Stop sharing');await expect(a.locator('#screenShareHint')).toBeVisible();
+ await expect.poll(()=>b.locator('#remoteVideo').evaluate(v=>v.videoWidth),{timeout:15000}).toBe(320);
+ await a.evaluate(()=>{const track=window.testScreen.getVideoTracks()[0];track.stop();track.dispatchEvent(new Event('ended'));});
+ await expect(a.locator('#callShare')).toHaveText('Share screen');await expect(a.locator('#screenShareHint')).toBeHidden();
+ await expect.poll(()=>b.locator('#remoteVideo').evaluate(v=>v.videoWidth),{timeout:15000}).toBeGreaterThan(320);
+ await a.locator('#callDevices').click();await expect(a.locator('#callDeviceOptions')).toBeVisible();
+ await a.locator('#callShare').click();await expect(a.locator('#callShare')).toHaveText('Stop sharing');
  await a.locator('#hangup').click();await expect(b.locator('#callPanel')).not.toBeVisible();
+ expect(await a.evaluate(()=>window.testScreen.getTracks().every(t=>t.readyState==='ended'))).toBe(true);
  expect(await a.locator('#localVideo').evaluate(v=>v.srcObject)).toBeNull();
 
  }finally{await ca.close();await cb.close();}
@@ -107,7 +141,7 @@ test('conversation privacy controls persist encrypted and suppress optional sign
   await room(a,'Another '+Date.now());await expect(a.locator('#convs .conversation').first()).toContainText(name);
   await send(b,'muted mention @'+await a.locator('#meAddr').textContent());await expect(a.locator('#convs .conversation').first()).toContainText('muted mention');await expect(a.locator('#notice')).not.toHaveText(/You were mentioned/);await expect(a.locator('#convs .conversation').first().locator('.badge')).toHaveCount(0);
   await a.reload();await a.locator('#localPassword').fill('local-secret-password-123');await a.locator('#unlock').click();await expect(a.locator('#app')).toBeVisible();await a.locator('#convs .conversation').first().click();await a.locator('#conversationSettings').click();await expect(a.locator('#pinConversation')).toBeChecked();await expect(a.locator('#muteConversation')).toBeChecked();await expect(a.locator('#shareTyping')).not.toBeChecked();await expect(a.locator('#shareReceipts')).not.toBeChecked();
-  await a.locator('#shareTyping').check();await a.locator('#shareReceipts').check();await a.locator('#conversationSettingsForm .primary').click();await expect(a.locator('#conversationSettingsDialog')).not.toBeVisible();await a.locator('#text').fill('Visible typing');await expect(b.locator('#typing')).toContainText('typing');await send(b,'Device receipt enabled');await expect(b.locator('#messages')).toContainText('Received by a device');
+  await a.locator('#shareTyping').check();await a.locator('#shareReceipts').check();await a.locator('#conversationSettingsForm .primary').click();await expect(a.locator('#conversationSettingsDialog')).not.toBeVisible();await expect(a.locator('#chatStatus')).toContainText('End-to-end encrypted',{timeout:15000});await a.locator('#text').fill('Visible typing');await expect(b.locator('#typing')).toContainText('typing');await send(b,'Device receipt enabled');await expect(b.locator('#messages')).toContainText('Received by a device');
  }finally{await ca.close();await cb.close();}
 });
 
@@ -164,8 +198,62 @@ test('cancelling an encrypted upload never creates an attachment message',async(
  const ca=await context(browser),cb=await context(browser),a=await ca.newPage(),b=await cb.newPage();let release;const gate=new Promise(r=>release=r);let started;const observed=new Promise(r=>started=r);
  try{
   await login(a,newPrivateKey());await login(b,newPrivateKey());const name='Cancel '+Date.now();await room(a,name);await room(b,name);
-  await a.route('**/api/v2/file/*',async route=>{if(route.request().method()!=='PUT')return route.continue();expect(route.request().postDataBuffer().includes(Buffer.from('PRIVATE_UPLOAD_CONTENT'))).toBe(false);started();await gate;await route.abort().catch(()=>{});});
+  await a.route('**/api/v2/file/**',async route=>{if(route.request().method()!=='PUT')return route.continue();expect(route.request().postDataBuffer().includes(Buffer.from('PRIVATE_UPLOAD_CONTENT'))).toBe(false);started();await gate;await route.abort().catch(()=>{});});
   await a.locator('#fileInput').setInputFiles({name:'cancelled.txt',mimeType:'text/plain',buffer:Buffer.from('PRIVATE_UPLOAD_CONTENT')});await observed;await expect(a.locator('#transferPanel')).toBeVisible();await expect(a.locator('#transferLabel')).toContainText('Uploading encrypted attachment');await a.locator('#cancelTransfer').click();release();await expect(a.locator('#transferPanel')).not.toBeVisible();await expect(a.locator('#notice')).toHaveText('Cancelled');
   await send(a,'After cancelled upload');await expect(b.locator('#messages')).toContainText('After cancelled upload');await expect(b.locator('.file-card')).toHaveCount(0);await expect(a.locator('.file-card')).toHaveCount(0);
+ }finally{release();await ca.close();await cb.close();}
+});
+
+test('voice messages require review, use encrypted attachments and discard capture on lock',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser),a=await ca.newPage(),b=await cb.newPage();
+ try{await login(a,newPrivateKey(),true);await login(b,newPrivateKey());const name='Voice '+Date.now();await room(a,name);await room(b,name);
+ await a.locator('#recordVoice').click();await expect(a.locator('#voiceState')).toHaveText('Recording voice');await expect(a.locator('#voiceSend')).toBeDisabled();await a.waitForTimeout(800);await a.locator('#voiceStop').click();await expect(a.locator('#voiceSend')).toBeEnabled();await expect(b.locator('.file-card')).toHaveCount(0);await a.locator('#voiceSend').click();await expect(b.locator('.file-card')).toHaveCount(1);await b.getByRole('button',{name:'Play voice message',exact:true}).click();await expect(b.locator('#audioPreviewDialog')).toBeVisible();await expect.poll(()=>b.locator('#audioPlayer').evaluate(v=>v.readyState)).toBeGreaterThan(0);await b.locator('#audioPreviewDialog [data-close]').click();await expect(b.locator('#audioPlayer')).not.toHaveAttribute('src');
+ await a.evaluate(()=>{const original=navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);navigator.mediaDevices.getUserMedia=async options=>{const stream=await original(options);window.voiceTestStream=stream;return stream;};});
+ await a.locator('#settings').click();await a.locator('#autoLockMinutes').selectOption('1');await a.locator('#settingsDialog [data-close]').click();await a.locator('#recordVoice').click();await expect(a.locator('#voiceState')).toHaveText('Recording voice');await a.clock.install();await a.clock.fastForward(61000);await expect(a.locator('#login')).toBeVisible();expect(await a.evaluate(()=>window.voiceTestStream.getTracks().every(t=>t.readyState==='ended'))).toBe(true);await expect(a.locator('#voiceDialog')).toBeHidden();await expect(a.locator('#voicePlayer')).not.toHaveAttribute('src');await expect(b.locator('.file-card')).toHaveCount(1);
+ }finally{await ca.close();await cb.close();}
+});
+
+test('optional image cleanup removes embedded metadata and original filename before encryption',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser),a=await ca.newPage(),b=await cb.newPage();
+ try{await login(a,newPrivateKey());await login(b,newPrivateKey());const name='Metadata '+Date.now();await room(a,name);await room(b,name);
+ const jpeg=await a.evaluate(()=>{const canvas=document.createElement('canvas');canvas.width=16;canvas.height=12;canvas.getContext('2d').fillRect(0,0,16,12);return Array.from(Uint8Array.from(atob(canvas.toDataURL('image/jpeg').split(',')[1]),c=>c.charCodeAt(0)));});
+ const metadata=Buffer.from('PRIVATE_LOCATION_METADATA'),length=metadata.length+2,comment=Buffer.concat([Buffer.from([255,254,length>>8,length&255]),metadata]);const source=Buffer.concat([Buffer.from(jpeg.slice(0,2)),comment,Buffer.from(jpeg.slice(2))]);
+ await a.locator('#settings').click();await a.locator('#cleanImageMetadata').check();await a.locator('#settingsDialog [data-close]').click();await a.locator('#fileInput').setInputFiles({name:'private-location.jpg',mimeType:'image/jpeg',buffer:source});await expect(b.locator('.file-card')).toContainText('image.jpg');const downloaded=b.waitForEvent('download');await b.locator('.file-card').click();const download=await downloaded;expect(download.suggestedFilename()).toBe('image.jpg');const bytes=await readFile(await download.path());expect(bytes.includes(metadata)).toBe(false);expect(bytes[0]).toBe(255);expect(bytes[1]).toBe(216);
+ await b.getByRole('button',{name:'Preview image',exact:true}).click();await expect.poll(()=>b.locator('#previewImage').evaluate(v=>v.naturalWidth)).toBe(16);
+ }finally{await ca.close();await cb.close();}
+});
+
+test('encrypted history restores only a read-only archive and survives vault reload',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser),cc=await context(browser),a=await ca.newPage(),b=await cb.newPage(),c=await cc.newPage(),key=newPrivateKey();
+ try{await login(a,key,true);const name='Backup archive '+Date.now();await room(a,name);await login(c,newPrivateKey());await room(c,name);await a.locator('#historySettings').click();await a.locator('#keepHistory').check();await a.locator('#historyForm button.primary').click();await expect(a.locator('#historyDialog')).toBeHidden();await send(a,'HISTORY_BACKUP_SECRET');await expect(a.locator('#messages')).toContainText('HISTORY_BACKUP_SECRET');await a.locator('#settings').click();await a.locator('#historyBackup').click();await a.locator('#backupPassword').fill('backup-secret-password');const pending=a.waitForEvent('download');await a.locator('#historyExport').click();const downloaded=await pending,source=await readFile(await downloaded.path());expect(source.toString()).not.toContain('HISTORY_BACKUP_SECRET');expect(source.toString()).not.toContain(key);await a.locator('#historyBackupDialog [data-close]').click();
+ await login(b,key,true);await b.locator('#settings').click();await b.locator('#historyBackup').click();await b.locator('#backupPassword').fill('backup-secret-password');await b.locator('#historyBackupFile').setInputFiles({name:'history.kch',mimeType:'application/json',buffer:source});await b.locator('#historyImport').click();await expect(b.locator('#historyArchiveList .secondary')).toHaveCount(1);await b.locator('#historyArchiveList .secondary').click();await expect(b.locator('#importedHistory')).toContainText('HISTORY_BACKUP_SECRET');await expect(b.locator('#convs .conversation')).toHaveCount(0);expect(await b.evaluate(()=>JSON.stringify(localStorage))).not.toContain('HISTORY_BACKUP_SECRET');
+ await b.reload();await b.locator('#localPassword').fill('local-secret-password-123');await b.locator('#unlock').click();await expect(b.locator('#app')).toBeVisible();await b.locator('#settings').click();await b.locator('#historyBackup').click();await b.locator('#historyArchiveList .secondary').click();await expect(b.locator('#importedHistory')).toContainText('HISTORY_BACKUP_SECRET');await b.getByRole('button',{name:'Delete imported archive',exact:true}).click();await expect(b.locator('#historyArchiveList .secondary')).toHaveCount(0);await expect(b.locator('#importedHistory')).toBeEmpty();
+ }finally{await ca.close();await cb.close();await cc.close();}
+});
+
+test('address book is encrypted independently and invitation QR only prefills an explicit invite',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser),a=await ca.newPage(),b=await cb.newPage(),A=newPrivateKey(),B=newPrivateKey(),address=accountOf(B).address;
+ try{await login(a,A,true);await a.locator('#settings').click();await a.locator('#contacts').click();await a.locator('#contactAddress').fill(address);await a.locator('#contactName').fill('LOCAL_CONTACT_SECRET');await a.locator('#contactForm .primary').click();await expect(a.locator('#contactList')).toContainText('LOCAL_CONTACT_SECRET');await expect(a.locator('#convs .conversation')).toHaveCount(0);expect(await a.evaluate(()=>JSON.stringify(localStorage))).not.toContain('LOCAL_CONTACT_SECRET');
+ await a.locator('#myContactQR').click();const link=await a.locator('#contactLink').inputValue();expect(link).toContain('#contact='+accountOf(A).address);expect(link).not.toContain(A);expect(await a.locator('#contactQR').evaluate(c=>c.width)).toBeGreaterThan(0);await a.locator('#contactQRDialog [data-close]').click();
+ await b.goto(link);await b.locator('#privInput').fill(B);await b.locator('.login-submit').click();await expect(b.locator('#dmDialog')).toBeVisible();await expect(b.locator('#dmAddr')).toHaveValue(accountOf(A).address);await expect(a.locator('#invites')).toBeEmpty();await expect(b.locator('#convs .conversation')).toHaveCount(0);await b.locator('#dmDialog [data-close]').click();
+ await a.reload();await a.locator('#localPassword').fill('local-secret-password-123');await a.locator('#unlock').click();await expect(a.locator('#app')).toBeVisible();await a.locator('#settings').click();await a.locator('#contacts').click();await expect(a.locator('#contactList')).toContainText('LOCAL_CONTACT_SECRET');await a.getByRole('button',{name:'Remove contact',exact:true}).click();await expect(a.locator('#contactList')).toBeEmpty();
+ }finally{await ca.close();await cb.close();}
+});
+
+test('only authors can edit or retract messages and changed history persists',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser),a=await ca.newPage(),b=await cb.newPage();
+ try{await login(a,newPrivateKey(),true);await login(b,newPrivateKey(),true);const name='Edits '+Date.now();await room(a,name,true);await room(b,name,true);for(const page of [a,b]){await page.locator('#historySettings').click();await page.locator('#keepHistory').check();await page.locator('#historyForm .primary').click();await expect(page.locator('#historyDialog')).toBeHidden();}
+ await send(a,'ORIGINAL_EDIT_MESSAGE');await expect(b.locator('#messages')).toContainText('ORIGINAL_EDIT_MESSAGE');await expect(b.getByRole('button',{name:'Edit or retract',exact:true})).toHaveCount(0);await a.getByRole('button',{name:'Edit or retract',exact:true}).click();await a.locator('#editMessageText').fill('UPDATED_EDIT_MESSAGE');await a.locator('#saveMessageEdit').click();await expect(a.locator('#editMessageDialog')).toBeHidden();await expect(b.locator('#messages')).toContainText('UPDATED_EDIT_MESSAGE');await expect(b.locator('#messages')).not.toContainText('ORIGINAL_EDIT_MESSAGE');
+ await b.reload();await b.locator('#localPassword').fill('local-secret-password-123');await b.locator('#unlock').click();await expect(b.locator('#messages')).toContainText('UPDATED_EDIT_MESSAGE');await a.getByRole('button',{name:'Edit or retract',exact:true}).click();await a.locator('#retractMessage').click();await expect(b.locator('#messages')).toContainText('Message retracted');await expect(b.locator('#messages')).not.toContainText('UPDATED_EDIT_MESSAGE');await expect(a.getByRole('button',{name:'Edit or retract',exact:true})).toHaveCount(0);
+ await b.reload();await b.locator('#localPassword').fill('local-secret-password-123');await b.locator('#unlock').click();await expect(b.locator('#messages')).toContainText('Message retracted');
+ }finally{await ca.close();await cb.close();}
+});
+
+test('encrypted multipart upload resumes after reload without resending committed parts',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser),a=await ca.newPage(),b=await cb.newPage();let release;const gate=new Promise(r=>{release=r;});let second;const observed=new Promise(r=>{second=r;});let firstUploads=0;
+ try{await login(a,newPrivateKey(),true);await login(b,newPrivateKey(),true);const name='Resume '+Date.now();await room(a,name,true);await room(b,name,true);const bytes=Buffer.alloc(1024*1024+64,42),file={name:'resume.bin',mimeType:'application/octet-stream',buffer:bytes};
+ await a.route('**/api/v2/file/**',async route=>{const request=route.request();if(request.method()==='PUT'&&request.url().endsWith('/parts/0'))firstUploads++;if(request.method()==='PUT'&&request.url().endsWith('/parts/1')){second();await gate;await route.abort().catch(()=>{});}else await route.continue();});
+ await a.locator('#fileInput').setInputFiles(file);await observed;await a.locator('#cancelTransfer').click();release();await a.unroute('**/api/v2/file/**');await expect(a.locator('#resumeUploadPanel')).toBeVisible();await expect(b.locator('.file-card')).toHaveCount(0);expect(firstUploads).toBe(1);await a.reload();await a.locator('#localPassword').fill('local-secret-password-123');await a.locator('#unlock').click();await expect(a.locator('#resumeUploadPanel')).toBeVisible();
+ await a.route('**/api/v2/file/**',async route=>{if(route.request().method()==='PUT'&&route.request().url().endsWith('/parts/0'))firstUploads++;await route.continue();});await a.locator('#fileInput').setInputFiles({...file,buffer:Buffer.alloc(bytes.length,43)});await expect(a.locator('#notice')).toHaveText('Choose the exact original file to resume');await a.locator('#fileInput').setInputFiles(file);await expect(b.locator('.file-card')).toHaveCount(1);await expect(a.locator('#resumeUploadPanel')).toBeHidden();expect(firstUploads).toBe(1);const pending=b.waitForEvent('download');await b.locator('.file-card').click();const download=await pending;expect(await readFile(await download.path())).toEqual(bytes);
  }finally{release();await ca.close();await cb.close();}
 });

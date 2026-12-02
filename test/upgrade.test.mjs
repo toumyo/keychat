@@ -73,7 +73,7 @@ test('local bridge and MCP enforce credentials, browser origin, scopes and revoc
 test('staging configuration rejects production resource reuse',async()=>{
  const {buildConfig}=await import('../scripts/production-config.mjs');
  const production={TURNSTILE_SITE_KEY:'production-widget',R2_BUCKET:'keychat-ciphertext'};
- assert.equal(buildConfig(production).config.vars.RELEASE,'2.2.6');
+ assert.equal(buildConfig(production).config.vars.RELEASE,'2.3.0');
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'production-widget'}),/reuse/);
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-ciphertext'}),/reuse/);
  const {config}=buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-staging-ciphertext'});
@@ -147,4 +147,69 @@ test('attachment download authenticates before preview and bounds streamed ciphe
   globalThis.fetch=async()=>new Response(new Uint8Array(LIMITS.maxFile+4096+17));await assert.rejects(readAttachment(m),/size/);
   const controller=new AbortController();controller.abort();await assert.rejects(readAttachment(m,{signal:controller.signal}),{name:'AbortError'});
  }finally{globalThis.fetch=original;}
+});
+
+test('call capture restores camera and stops late permission results after disposal',async()=>{
+ const {CallMedia}=await import('../src/client/call-media.js');
+ const previousNavigator=Object.getOwnPropertyDescriptor(globalThis,'navigator'),previousStream=globalThis.MediaStream;
+ class Track{constructor(kind){this.kind=kind;this.enabled=true;this.readyState='live';}stop(){this.readyState='ended';}}
+ class Stream{constructor(tracks){this.tracks=tracks;}getTracks(){return this.tracks;}getVideoTracks(){return this.tracks.filter(t=>t.kind==='video');}getAudioTracks(){return this.tracks.filter(t=>t.kind==='audio');}removeTrack(t){this.tracks=this.tracks.filter(x=>x!==t);}addTrack(t){this.tracks.push(t);}}
+ let getDisplayMedia,getUserMedia;globalThis.MediaStream=Stream;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{mediaDevices:{getDisplayMedia:(...args)=>getDisplayMedia(...args),getUserMedia:(...args)=>getUserMedia(...args)}}});
+ const setup=()=>{const camera=new Track('video'),mic=new Track('audio'),stream=new Stream([camera,mic]),senders=stream.getTracks().map(track=>({track,async replaceTrack(t){this.track=t;}})),media=new CallMedia({getSenders:()=>senders},stream);return {camera,mic,media,senders};};
+ try{
+  const {media,camera,mic,senders}=setup(),screen=new Track('video');getDisplayMedia=async options=>{assert.equal(options.audio,false);return new Stream([screen]);};
+  await media.share();assert.equal(senders[0].track,screen);assert.equal(camera.enabled,false);assert.equal(mic.enabled,true);await media.stopSharing();assert.equal(senders[0].track,camera);assert.equal(screen.readyState,'ended');assert.equal(camera.enabled,true);
+  const replacement=new Track('audio');mic.enabled=false;getUserMedia=async()=>new Stream([replacement]);await media.select('audio','device');assert.equal(mic.readyState,'ended');assert.equal(replacement.enabled,false);
+  let resolve;getDisplayMedia=()=>new Promise(r=>{resolve=r;});const pending=media.share();media.close();const late=new Track('video');resolve(new Stream([late]));await pending;assert.equal(late.readyState,'ended');assert.equal(media.display,null);
+  const next=setup();getUserMedia=()=>new Promise(r=>{resolve=r;});const selecting=next.media.select('video','late-device');next.media.close();const lateCamera=new Track('video');resolve(new Stream([lateCamera]));await selecting;assert.equal(lateCamera.readyState,'ended');assert.equal(next.senders[0].track,next.camera);
+  const denied=setup();getDisplayMedia=async()=>{throw new DOMException('Denied','NotAllowedError');};await assert.rejects(denied.media.share(),{name:'NotAllowedError'});assert.equal(denied.camera.readyState,'live');assert.equal(denied.media.pending.size,0);denied.media.close();
+ }finally{globalThis.MediaStream=previousStream;if(previousNavigator)Object.defineProperty(globalThis,'navigator',previousNavigator);else delete globalThis.navigator;}
+});
+
+test('call quality summary selects the active route and excludes candidate metadata',async()=>{
+ const {callQuality}=await import('../src/client/call-quality.js');const result=callQuality(new Map([['t',{type:'transport',selectedCandidatePairId:'p'}],['p',{type:'candidate-pair',currentRoundTripTime:0.025,localCandidateId:'l',remoteCandidateId:'r'}],['l',{candidateType:'relay',address:'private-ip'}],['r',{candidateType:'host',address:'peer-ip'}],['in',{type:'inbound-rtp',packetsReceived:90,packetsLost:10,jitter:0.002}]]));
+ assert.deepEqual(result,{rttMs:25,jitterMs:2,lossPercent:10,route:'relay'});assert.equal(callQuality(new Map()).route,'unknown');assert.ok(!JSON.stringify(result).includes('ip'));
+});
+
+test('voice recorder stops captures returned after cancellation and rejects active playback content',async()=>{
+ const {VoiceRecorder,audioType}=await import('../src/client/voice-recorder.js');const previousNavigator=Object.getOwnPropertyDescriptor(globalThis,'navigator'),previousRecorder=globalThis.MediaRecorder;
+ let resolve,stopped=false,ready=false;globalThis.MediaRecorder=class{};Object.defineProperty(globalThis,'navigator',{configurable:true,value:{mediaDevices:{getUserMedia:()=>new Promise(r=>{resolve=r;})}}});
+ try{const recorder=new VoiceRecorder({ready:()=>{ready=true;}}),pending=recorder.start();recorder.close();resolve({getTracks:()=>[{stop:()=>{stopped=true;}}]});await pending;assert.equal(stopped,true);assert.equal(ready,false);assert.throws(()=>audioType(new TextEncoder().encode('<svg onload="alert(1)">')),/Unsupported/);assert.equal(audioType(new Uint8Array([0x1a,0x45,0xdf,0xa3])),'audio/webm');}
+ finally{globalThis.MediaRecorder=previousRecorder;if(previousNavigator)Object.defineProperty(globalThis,'navigator',previousNavigator);else delete globalThis.navigator;}
+});
+
+test('history backups exclude live state, authenticate content and enforce identity and size limits',async()=>{
+ const {historyArchive,sealHistory,openHistory,validateArchive,newRecoveryCode}=await import('../src/client/history-backup.js');const address=accountOf(newPrivateKey()).address,now=Date.now(),password=newRecoveryCode();
+ const archive=historyArchive(address,[{id:'room',kind:'room',title:'Archive title',history:true,retention:7,ratchet:{secret:'MUST_NOT_EXPORT'},root:'MUST_NOT_EXPORT',outbox:['MUST_NOT_EXPORT'],msgs:[{id:'a'.repeat(32),type:'text',text:'Retained secret',from:address,ts:now},{id:'b'.repeat(32),type:'file',name:'sample.txt',size:12,key:'MUST_NOT_EXPORT',from:address,ts:now}]}],now);
+ assert.ok(!JSON.stringify(archive).includes('MUST_NOT_EXPORT'));const sealed=await sealHistory(archive,password);assert.ok(!sealed.includes('Retained secret'));assert.deepEqual((await openHistory(sealed,password,address)).archive,archive);await assert.rejects(openHistory(sealed,'wrong-password-long',address),/wrong or file was modified/);await assert.rejects(openHistory(sealed,password,accountOf(newPrivateKey()).address),/original identity/);
+ const modified=JSON.parse(sealed);modified.ct=(modified.ct[0]==='A'?'B':'A')+modified.ct.slice(1);await assert.rejects(openHistory(JSON.stringify(modified),password,address),/wrong or file was modified/);assert.throws(()=>validateArchive({...archive,conversations:Array(101).fill(archive.conversations[0])}),/Invalid/);assert.equal(password.length,64);
+ const extra=validateArchive({...archive,ratchet:{secret:'bad'}});assert.equal(extra.ratchet,undefined);
+});
+
+test('contact links cannot redirect origins or perform implicit actions',async()=>{
+ const {normalizeContacts,contactAddress,contactLink}=await import('../src/client/contacts.js');const address=accountOf(newPrivateKey()).address,origin='https://chat.example';
+ assert.equal(contactAddress(contactLink(address,origin),origin),address);assert.equal(contactAddress(address.toLowerCase(),origin),address);assert.throws(()=>contactAddress(contactLink(address,'https://evil.example'),origin),/Invalid/);assert.throws(()=>contactAddress(origin+'/?send=yes#contact='+address,origin),/Invalid/);assert.throws(()=>normalizeContacts([{address,name:'A'},{address:address.toLowerCase(),name:'B'}]),/Duplicate/);assert.deepEqual(normalizeContacts([{address,name:' Friend ',priv:'never'}]),[{address,name:'Friend'}]);
+});
+
+test('history pagination remains anchored when new messages arrive and bounds rendered rows',async()=>{
+ const {messagePage}=await import('../src/client/message-page.js');const rows=Array.from({length:10000},(_,i)=>({id:String(i),text:'message '+i}));const last=messagePage(rows);assert.equal(last.messages.length,100);assert.equal(last.older,'9900');const older=messagePage(rows,{before:last.older});assert.equal(older.messages[0].id,'9800');const changed=messagePage([...rows,{id:'new',text:'new'}],{before:last.older});assert.deepEqual(changed.messages,older.messages);assert.equal(messagePage(rows,{query:'message 120'}).messages.length,11);assert.equal(messagePage(rows,{before:'deleted'}).messages.at(-1).id,'9999');
+});
+
+test('message changes bind authenticated author, converge out of order and keep retraction terminal',async()=>{
+ const {acceptMessageChange,applyMessageChange,changeKey}=await import('../src/client/message-changes.js');const author=accountOf(newPrivateKey()).address,attacker=accountOf(newPrivateKey()).address,target='a'.repeat(32),messages=[{id:target,from:author,type:'text',text:'original'}],changes=new Map();
+ const edit={type:'edit',target,mid:'b'.repeat(32),revision:2,text:'updated'};acceptMessageChange(changes,messages,attacker,edit,Date.now());assert.equal(messages[0].text,'original');acceptMessageChange(changes,messages,author,edit,Date.now());assert.equal(messages[0].text,'updated');assert.equal(acceptMessageChange(changes,messages,author,{...edit,revision:1,text:'old'},Date.now()),false);
+ acceptMessageChange(changes,messages,author,{type:'retract',target,mid:'c'.repeat(32),revision:3},Date.now());assert.equal(messages[0].retracted,true);assert.equal(messages[0].text,'');assert.equal(acceptMessageChange(changes,messages,author,{...edit,revision:4,text:'revive'},Date.now()),false);
+ const late={id:target,from:author,type:'file',key:'SECRET',iv:'iv',fileId:'id',name:'secret.txt'};applyMessageChange(late,changes.get(changeKey(author,target)));assert.equal(late.key,undefined);assert.equal(late.name,undefined);assert.equal(late.retracted,true);
+ const first=new Map(),second=new Map(),a={...edit,mid:'1'.repeat(32),text:'one'},b={...edit,mid:'2'.repeat(32),text:'two'};for(const e of [a,b])acceptMessageChange(first,[],author,e,1);for(const e of [b,a])acceptMessageChange(second,[],author,e,1);assert.deepEqual(first,second);
+});
+
+test('file parts bind index, total size and digest and refuse changed plaintext on resume',async()=>{
+ const {encryptPart,decryptPart}=await import('../src/client/file-parts.js'),{FILE_PART_SIZE}=await import('../src/shared/file-parts.js'),{b64,random,digest}=await import('../src/client/crypto.js');const raw=new Uint8Array(FILE_PART_SIZE+5).fill(7),manifest={fileId:'a'.repeat(64),size:raw.length,key:b64(random(32)),iv:b64(random(8)),expires:Date.now()+60000,originalHash:digest(raw)};
+ const a=await encryptPart(raw,manifest,0),b=await encryptPart(raw,manifest,1);manifest.parts=[digest(a),digest(b)];assert.deepEqual(await encryptPart(raw,manifest,0),a);assert.deepEqual(await decryptPart(b,manifest,1),raw.slice(FILE_PART_SIZE));await assert.rejects(decryptPart(a,manifest,1),/authentication/);const altered=a.slice();altered[20]^=1;await assert.rejects(decryptPart(altered,manifest,0),/authentication/);await assert.rejects(decryptPart(a,{...manifest,size:raw.length+1},0),/authentication/);raw[0]^=1;await assert.rejects(encryptPart(raw,manifest,0),/Invalid attachment part/);
+});
+test('chunk uploads survive reconstruction, reject overwrites and missing parts, and expire completely',async()=>{
+ const {FileObject}=await import('../src/server-services.js');const storage=new Storage(),objects=new Map();storage.deleteAll=async()=>storage.values.clear();const state={storage},env={FILES_BUCKET:{put:async(k,v)=>objects.set(k,new Uint8Array(v)),get:async k=>objects.has(k)?{body:objects.get(k)}:null,delete:async k=>objects.delete(k)}};let file=new FileObject(state,env);const prepared=await(await file.fetch(new Request('https://internal/?action=prepare&id='+'f'.repeat(64)+'&parts=2'))).json();
+ const req=(action,index,bytes,permit=prepared.permit)=>new Request('https://internal/?action='+action+(index===null?'':'&index='+index),{method:action==='part-upload'?'PUT':action==='complete'?'POST':'GET',headers:{Authorization:'Bearer '+permit,...(bytes?{'Content-Length':String(bytes.length)}:{})},...(bytes?{body:bytes}:{})});
+ const bytes=new Uint8Array(32).fill(1);assert.equal((await file.fetch(req('part-upload',0,bytes,'bad'))).status,403);const pair=await Promise.all([file.fetch(req('part-upload',0,bytes)),file.fetch(req('part-upload',0,bytes))]);assert.deepEqual(pair.map(r=>r.status),[200,200]);assert.equal(objects.size,1);assert.equal((await file.fetch(req('part-upload',0,new Uint8Array(32).fill(2)))).status,409);assert.equal((await file.fetch(req('complete',null))).status,409);assert.equal((await file.fetch(req('part-download',0))).status,404);
+ file=new FileObject(state,env);assert.equal(Object.keys((await(await file.fetch(req('status',null))).json()).parts).length,1);assert.equal((await file.fetch(req('part-upload',1,bytes))).status,200);assert.equal((await file.fetch(req('complete',null))).status,200);assert.equal((await file.fetch(req('part-download',0))).status,200);assert.equal((await file.fetch(req('complete',null))).status,200);const saved=await storage.get('file');await storage.put('file',{...saved,expires:Date.now()-1});assert.equal((await file.fetch(req('part-download',0))).status,404);await file.alarm();assert.equal(objects.size,0);assert.equal(storage.values.size,0);
 });

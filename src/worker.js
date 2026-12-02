@@ -15,8 +15,10 @@ export default {
     if (p[1] !== 'v2') return json({ error:'Please reload: KeyChat v2 required' },426);
     const origin = request.headers.get('Origin');
     if (origin && origin !== u.origin) return json({ error:'Origin rejected' },403);
-    if (p[2] === 'config') return json({ version:2,release:env.RELEASE||'2.2.6',deployment:env.VERSION_INFO?.id||'local',environment:env.ENVIRONMENT||'development',features:{calls:env.CALLS_ENABLED!=='false',directory:env.DIRECTORY_ENABLED!=='false',aiBridge:env.AI_BRIDGE_ENABLED!=='false'}, turnstile:env.TURNSTILE_SITE_KEY || '', local:env.LOCAL_DEV === 'true' && ['localhost','127.0.0.1'].includes(u.hostname), pushKey:env.VAPID_PUBLIC_KEY || '', files:!!env.FILES_BUCKET&&env.FILES_ENABLED!=='false', turn:!!env.TURN_KEY_ID&&!!env.TURN_KEY_API_TOKEN });
+    if (p[2] === 'config') return json({ version:2,release:env.RELEASE||'2.3.0',deployment:env.VERSION_INFO?.id||'local',environment:env.ENVIRONMENT||'development',features:{calls:env.CALLS_ENABLED!=='false',directory:env.DIRECTORY_ENABLED!=='false',aiBridge:env.AI_BRIDGE_ENABLED!=='false'}, turnstile:env.TURNSTILE_SITE_KEY || '', local:env.LOCAL_DEV === 'true' && ['localhost','127.0.0.1'].includes(u.hostname), pushKey:env.VAPID_PUBLIC_KEY || '', files:!!env.FILES_BUCKET&&env.FILES_ENABLED!=='false', turn:!!env.TURN_KEY_ID&&!!env.TURN_KEY_API_TOKEN });
     try {
+      if(p[2]==='file'&&idOK(p[3])&&p.length===5&&['status','complete'].includes(p[4])&&request.method===(p[4]==='status'?'GET':'POST'))return fileStub(env,p[3]).fetch(internal(request,'',p[4]));
+      if(p[2]==='file'&&idOK(p[3])&&p.length===6&&p[4]==='parts'&&/^[0-9]{1,2}$/.test(p[5])&&['PUT','GET'].includes(request.method)){const r=internal(request,'',request.method==='PUT'?'part-upload':'part-download'),url=new URL(r.url);url.searchParams.set('index',p[5]);return fileStub(env,p[3]).fetch(new Request(url,r));}
       if (p[2] === 'file' && idOK(p[3]) && p.length === 4 && ['PUT','GET'].includes(request.method)) return fileStub(env,p[3]).fetch(internal(request,'',request.method === 'PUT' ? 'upload' : 'download'));
       if (!['room','inbox'].includes(p[2]) || p.length !== 5 || !['ws','ping'].includes(p[4])) return json({ error:'Not found' },404);
       if (p[2] === 'room' ? !idOK(p[3]) || p[4] !== 'ws' : !isAddress(p[3])) return json({ error:'Invalid channel' },400);
@@ -195,8 +197,8 @@ export class Channel {
         result=await r.json();if(!r.ok)throw new Error(result.error);
       } else if (d.op === 'ice' && m.channel.startsWith('room:')) {if(this.env.CALLS_ENABLED==='false')throw new Error('Calls temporarily unavailable');result = await iceServers(this.env);}
       else if (d.op === 'file' && m.channel.startsWith('room:')) {
-        if(this.env.FILES_ENABLED==='false')throw new Error('Uploads temporarily unavailable');
-        const id = token(); const r = await fileStub(this.env,id).fetch(new Request('https://internal/?action=prepare&id='+id));
+        if(this.env.FILES_ENABLED==='false')throw new Error('Uploads temporarily unavailable');if(d.parts!==undefined&&(!Number.isInteger(d.parts)||d.parts<1||d.parts>10))throw new Error('Invalid part count');
+        const id = token(); const r = await fileStub(this.env,id).fetch(new Request('https://internal/?action=prepare&id='+id+(d.parts===undefined?'':'&parts='+encodeURIComponent(d.parts))));
         result = await r.json(); if (!r.ok) throw new Error(result.error);
       } else if (d.op === 'push' && m.channel.startsWith('inbox:')) {
         if (!validPushEndpoint(d.endpoint) || !this.env.VAPID_PUBLIC_KEY || !this.env.VAPID_PRIVATE_JWK) throw new Error('Push unavailable');
