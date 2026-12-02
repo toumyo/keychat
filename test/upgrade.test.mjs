@@ -170,3 +170,10 @@ test('call quality summary selects the active route and excludes candidate metad
  const {callQuality}=await import('../src/client/call-quality.js');const result=callQuality(new Map([['t',{type:'transport',selectedCandidatePairId:'p'}],['p',{type:'candidate-pair',currentRoundTripTime:0.025,localCandidateId:'l',remoteCandidateId:'r'}],['l',{candidateType:'relay',address:'private-ip'}],['r',{candidateType:'host',address:'peer-ip'}],['in',{type:'inbound-rtp',packetsReceived:90,packetsLost:10,jitter:0.002}]]));
  assert.deepEqual(result,{rttMs:25,jitterMs:2,lossPercent:10,route:'relay'});assert.equal(callQuality(new Map()).route,'unknown');assert.ok(!JSON.stringify(result).includes('ip'));
 });
+
+test('voice recorder stops captures returned after cancellation and rejects active playback content',async()=>{
+ const {VoiceRecorder,audioType}=await import('../src/client/voice-recorder.js');const previousNavigator=Object.getOwnPropertyDescriptor(globalThis,'navigator'),previousRecorder=globalThis.MediaRecorder;
+ let resolve,stopped=false,ready=false;globalThis.MediaRecorder=class{};Object.defineProperty(globalThis,'navigator',{configurable:true,value:{mediaDevices:{getUserMedia:()=>new Promise(r=>{resolve=r;})}}});
+ try{const recorder=new VoiceRecorder({ready:()=>{ready=true;}}),pending=recorder.start();recorder.close();resolve({getTracks:()=>[{stop:()=>{stopped=true;}}]});await pending;assert.equal(stopped,true);assert.equal(ready,false);assert.throws(()=>audioType(new TextEncoder().encode('<svg onload="alert(1)">')),/Unsupported/);assert.equal(audioType(new Uint8Array([0x1a,0x45,0xdf,0xa3])),'audio/webm');}
+ finally{globalThis.MediaRecorder=previousRecorder;if(previousNavigator)Object.defineProperty(globalThis,'navigator',previousNavigator);else delete globalThis.navigator;}
+});
