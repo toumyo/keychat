@@ -69,7 +69,7 @@ async function login(priv,key = null) {
   try { saved = key ? await loadState(key) : null; if (saved && saved.address !== me.address) throw new Error('Vault identity mismatch');contacts=normalizeContacts(saved?.contacts||[]);importedArchives=(saved?.importedArchives||[]).slice(-3).map(item=>({id:item.id,archive:validateArchive(item.archive)})); }
   catch (error) { S.lock?.(); S.lock = null; throw error; }
   S.priv = priv; S.me = me; S.vault = key; S.storageFault=false;S.locking=false;S.autoLockMinutes=key&&LOCK_MINUTES.includes(saved?.autoLockMinutes)?saved.autoLockMinutes:0;
-  $('#privInput').value = ''; $('#localPassword').value = ''; $('#login').hidden = true; $('#app').hidden = false;
+  $('#privInput').value = ''; $('#localPassword').value = ''; $('#app').hidden = true;
   $('#meAddr').textContent = me.address; $('#meAvatar').replaceChildren(avatar(me.address));
   S.importedArchives=importedArchives;S.contacts=contacts;S.pendingUpload=saved?.pendingUpload?.expires>Date.now()?saved.pendingUpload:null;
   S.names = saved?.names || {};S.privacy=saved?.privacy?normalizeInvitePolicy(saved.privacy):defaultInvitePolicy();
@@ -77,11 +77,16 @@ async function login(priv,key = null) {
     const aliases = localStorage.getItem('keychat.v2.aliases.'+me.address);
     if (aliases) try { const d = JSON.parse(aliases); S.names = JSON.parse(await decrypt(kdf(unhex(priv),enc.encode(me.address),'local-aliases'),d.iv,d.ct,'aliases/'+me.address)); } catch {}
   }
-  connectInbox();await S.privacyReady;if(S.me?.address!==me.address)return;
   for (const data of saved?.convs || []) { const c = Conv.restore(data); S.convs.set(c.id,c); c.connect(); }
+  // Do not advertise a live session before the invitation inbox is authenticated.
+  connectInbox();let readinessTimer;
+  const ready=await Promise.race([S.privacyReady,new Promise(resolve=>{readinessTimer=setTimeout(()=>resolve(false),15000);})]).finally(()=>clearTimeout(readinessTimer));
+  if(S.me?.address!==me.address)return;
+  if(!ready){await logout();throw new Error(t('Disconnected'));}
   if(S.pendingUpload){const c=S.convs.get(S.pendingUpload.conversationId),mid=S.pendingUpload.fileId?.slice(0,32);if(c?.logicalSeen.has(S.me.address+':'+mid)||c?.outbox.has(mid))S.pendingUpload=null;}
   S.showArchived=false;S.active = [...S.convs.values()].find(c=>!c.archived)?.id || null;
   if (S.active) document.body.classList.add('chatting');
+  $('#login').hidden=true;$('#app').hidden=false;
   idleLock.configure(S.autoLockMinutes);$('#autoLockMinutes').value=String(S.autoLockMinutes);render();if(pendingContact){const address=pendingContact;pendingContact=null;if(address!==S.me.address){$('#dmAddr').value=address;$('#dmDialog').showModal();}}
 }
 async function logout() {

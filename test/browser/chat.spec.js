@@ -21,6 +21,29 @@ test('group chat, safe Markdown, attachments, themes, translations and mobile',a
  await a.locator('#back').click();await expect(a.locator('.sidebar')).toBeVisible();expect(errors).toEqual([]);
  }finally{await ca.close();await cb.close();}
 });
+test('login waits for authenticated inbox before advertising a live session',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser),a=await ca.newPage(),b=await cb.newPage(),B=newPrivateKey();
+ try{
+  await login(a,newPrivateKey());
+  await b.addInitScript(()=>{
+   const NativeWebSocket=window.WebSocket;
+   window.WebSocket=class extends NativeWebSocket {
+    send(data){
+     if(this.url.includes('/inbox/')&&JSON.parse(data).t==='auth'){
+      window.releaseInboxAuthentication=()=>super.send(data);return;
+     }
+     super.send(data);
+    }
+   };
+  });
+  await b.goto('/');await b.locator('#privInput').fill(B);await b.locator('.login-submit').click();
+  await expect.poll(()=>b.evaluate(()=>typeof window.releaseInboxAuthentication)).toBe('function');
+  await expect(b.locator('#app')).toBeHidden();
+  await b.evaluate(()=>window.releaseInboxAuthentication());await expect(b.locator('#app')).toBeVisible();
+  await a.locator('#newDM').click();await a.locator('#dmAddr').fill(accountOf(B).address);await a.locator('#dmForm button.primary').click();
+  await b.locator('#invites button.primary').click();await expect(b.locator('#send')).toBeEnabled({timeout:15000});
+ }finally{await ca.close();await cb.close();}
+});
 test('authenticated DM double-ratchet handshake, safety code and encrypted aliases',async({browser})=>{
  const ca=await context(browser),cb=await context(browser);const a=await ca.newPage(),b=await cb.newPage();const A=newPrivateKey(),B=newPrivateKey();
  try{await login(a,A);await login(b,B);
