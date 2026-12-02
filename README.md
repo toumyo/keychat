@@ -1,4 +1,4 @@
-# KeyChat v2.2
+# KeyChat v2.3
 
 [English](README.en.md) · [部署指南](docs/DEPLOYMENT.md) · [加密协议](docs/PROTOCOL.md) · [安全政策](SECURITY.md)
 
@@ -7,6 +7,10 @@
 ![KeyChat 微信风格](docs/screenshots/wechat.png)
 
 [剩余升级清单](docs/REMAINING.md) · [完整路线图](docs/ROADMAP.md)
+
+## v2.3.0
+
+新增屏幕共享与设备选择、语音消息、图片元数据清理、加密历史备份、独立通讯录/邀请二维码、历史分页与编辑撤回、认证分片续传。入口与限制见 [v2.3 使用指南](docs/V2.3.md)，逐版记录见 [CHANGELOG](CHANGELOG.md)。新分片附件及编辑/撤回需要双方刷新客户端。
 
 ## 功能
 

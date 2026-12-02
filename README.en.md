@@ -1,10 +1,14 @@
-# KeyChat v2.2
+# KeyChat v2.3
 
 [中文](README.md) · [Deployment](docs/DEPLOYMENT.md) · [Protocol](docs/PROTOCOL.md) · [Security](SECURITY.md)
 
 End-to-end encrypted chat on Cloudflare Workers and Durable Objects. Live relay is the default; conversations can opt into encrypted offline delivery for up to 24 hours. The server never receives message decryption keys.
 
 ![KeyChat](docs/screenshots/wechat.png)
+
+## v2.3.0
+
+Adds screen sharing, device selection, voice messages, optional image metadata cleanup, encrypted read-only history archives, a local address book and invitation QR, history pagination, authenticated edits/retractions, and resumable authenticated file parts. Both peers must refresh for multipart attachments and message changes. See [release notes](CHANGELOG.md) and [usage details](docs/V2.3.md).
 
 ## Features
 

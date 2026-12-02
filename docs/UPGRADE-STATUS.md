@@ -1,5 +1,7 @@
 # 最新交付状态
 
+v2.3.0 已冻结发布范围：通话增强、语音、图片元数据清理、历史档案、通讯录/二维码、分页/编辑撤回、分片续传。32 单元、12 集成、20 浏览器场景本地通过，等待发布分支 CI、main 合并及生产验证。群角色草稿不在发布范围。
+
 v2.2.6 已于 2026-12-02 合并 main 并发布至 https://chat.toumyou.com ，Cloudflare 版本 `772288ac-e1de-4060-b7c6-0e8ac4c5e695`，部署代码提交 `f0cd202`。23 项单元测试、12 项 Miniflare 检查、14 项浏览器场景、PR CI、安全扫描及生产冒烟通过，npm audit 为 0 漏洞。新增静态图片预览、附件传输进度与取消，并修复 ws 传递依赖。PR #1/#2 均已合并；逐版变化见 [CHANGELOG](../CHANGELOG.md) 和 [Releases](https://github.com/toumyo/keychat/releases)。
 
 上一版 v2.2.5 发布至 https://chat.toumyou.com ，版本 `7ac6467a-776a-4b09-a212-e5b5325bdf42`。本地 21 项单元测试、12 项 Miniflare 检查、12 项浏览器测试通过；每次提交的 CI 结果以 PR #2 为准。
