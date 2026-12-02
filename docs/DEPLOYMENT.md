@@ -99,3 +99,7 @@ npx wrangler secret put TURN_KEY_API_TOKEN --config wrangler.production.json
 预览配置生成：设置 KEYCHAT_DEPLOY_TARGET=staging，以及独立的 STAGING_TURNSTILE_SITE_KEY、STAGING_DOMAIN、STAGING_R2_BUCKET；推送需独立 STAGING_VAPID_PUBLIC_KEY / STAGING_VAPID_SUBJECT。运行 production-config.mjs 将生成 wrangler.staging.json，并拒绝复用已知生产资源。必须另行创建这些资源、配置对应 Worker secrets，才能部署预览站；生成配置不代表资源已创建。
 
 发布后运行 `node scripts/smoke.mjs https://chat.toumyou.com`，核对版本、功能开关和跨域/旧版接口拒绝行为。CI 缺少专用 CLOUDFLARE_API_TOKEN 时明确跳过部署并记录警告；本机 Wrangler 登录不能代替 GitHub 的部署凭据。
+
+## 版本发布约定
+
+每版更新 package.json、锁文件、RELEASE、生产冒烟期望值和生成的 OpenAPI，并在 CHANGELOG.md 记录变化与限制。PR 检查全部通过后合并 main，从 main 对应提交部署并做生产冒烟验证。记录实际 Cloudflare version ID 后创建不可移动的 vX.Y.Z 标签及 GitHub Release；说明包含功能、验证、部署版本和未完成项。历史补录必须注明，不能冒充原发布时间。不要把发布只留在开发分支上。

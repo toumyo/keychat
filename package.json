@@ -32,5 +32,8 @@
     "esbuild": "^0.28.2",
     "miniflare": "5.20261127.1-beta",
     "wrangler": "4.169.1"
+  },
+  "overrides": {
+    "ws": "$ws"
   }
 }
