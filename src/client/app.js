@@ -1,3 +1,4 @@
+import { historyArchive,sealHistory,openHistory,newRecoveryCode,validateArchive } from './history-backup.js';
 import { cleanImage } from './image-clean.js';
 import { VoiceRecorder,audioType } from './voice-recorder.js';
 import { callQuality } from './call-quality.js';
@@ -19,7 +20,7 @@ import { t, setLanguage, localize } from './i18n.js';
 const $ = s=>document.querySelector(s);
 const el = (tag,cls,text)=>{ const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 const short = a=>a.slice(0,6)+'…'+a.slice(-4);
-const S = { priv:null, me:null, vault:null, convs:new Map(), active:null, names:{}, ens:new Map(), inbox:null, config:null, save:Promise.resolve(), invites:new Set(), lock:null, storageFault:false, profile:null, reply:null, privacy:defaultInvitePolicy(), privacyReady:Promise.resolve(false),autoLockMinutes:0,locking:false,showArchived:false };
+const S = { priv:null, me:null, vault:null, convs:new Map(), active:null, names:{}, ens:new Map(), inbox:null, config:null, save:Promise.resolve(), invites:new Set(), lock:null, storageFault:false, profile:null, reply:null, privacy:defaultInvitePolicy(), privacyReady:Promise.resolve(false),autoLockMinutes:0,locking:false,showArchived:false,importedArchives:[] };
 const nameOf = a=>S.names[a] || S.ens.get(a) || short(a);
 function toast(text) { $('#notice').textContent = text; $('#notice').hidden = false; clearTimeout(toast.timer); toast.timer = setTimeout(()=>$('#notice').hidden = true,6000); }
 const report = e=>toast(t(e?.message || String(e)));
@@ -41,7 +42,7 @@ async function human(action) {
 }
 function persist() {
   if (!S.priv) return Promise.resolve();
-  const state = JSON.parse(JSON.stringify({ schema:2,address:S.me.address,names:S.names,privacy:S.privacy,autoLockMinutes:S.autoLockMinutes,convs:[...S.convs.values()].map(c=>c.export()) }));
+  const state = JSON.parse(JSON.stringify({ schema:2,address:S.me.address,names:S.names,privacy:S.privacy,autoLockMinutes:S.autoLockMinutes,importedArchives:S.importedArchives,convs:[...S.convs.values()].map(c=>c.export()) }));
   const key = S.vault;
   const namesKey = kdf(unhex(S.priv),enc.encode(S.me.address),'local-aliases');
   S.save = S.save.catch(()=>{}).then(async()=>{
@@ -59,12 +60,13 @@ async function acquireIdentity(address) {
 }
 async function login(priv,key = null) {
   priv = normalizePriv(priv); const me = accountOf(priv); await acquireIdentity(me.address);
-  let saved;
-  try { saved = key ? await loadState(key) : null; if (saved && saved.address !== me.address) throw new Error('Vault identity mismatch'); }
+  let saved,importedArchives;
+  try { saved = key ? await loadState(key) : null; if (saved && saved.address !== me.address) throw new Error('Vault identity mismatch');importedArchives=(saved?.importedArchives||[]).slice(-3).map(item=>({id:item.id,archive:validateArchive(item.archive)})); }
   catch (error) { S.lock?.(); S.lock = null; throw error; }
   S.priv = priv; S.me = me; S.vault = key; S.storageFault=false;S.locking=false;S.autoLockMinutes=key&&LOCK_MINUTES.includes(saved?.autoLockMinutes)?saved.autoLockMinutes:0;
   $('#privInput').value = ''; $('#localPassword').value = ''; $('#login').hidden = true; $('#app').hidden = false;
   $('#meAddr').textContent = me.address; $('#meAvatar').replaceChildren(avatar(me.address));
+  S.importedArchives=importedArchives;
   S.names = saved?.names || {};S.privacy=saved?.privacy?normalizeInvitePolicy(saved.privacy):defaultInvitePolicy();
   if (!saved) {
     const aliases = localStorage.getItem('keychat.v2.aliases.'+me.address);
@@ -80,12 +82,12 @@ async function logout() {
   if(S.locking||!S.me)return;S.locking=true;idleLock.stop();cancelTransfer();clearPreview();clearVoice();clearAudio();
   // Hide sensitive UI and revoke live capabilities before waiting for disk I/O.
   $('#app').hidden=true;for(const d of document.querySelectorAll('dialog[open]'))d.close();
-  $('#privateBackup').textContent='';$('#text').value='';$('#messages').replaceChildren();
+  clearHistoryBackupUI();$('#privateBackup').textContent='';$('#text').value='';$('#messages').replaceChildren();
   aiConnection.disconnect();calls.close();
   for (const c of S.convs.values()) {clearInterval(c.flushTimer);c.sock?.close();} S.inbox?.close();
   try { await persist(); } catch(error) { report(error); }
   for (const d of document.querySelectorAll('dialog[open]')) d.close();
-  S.convs.clear(); S.inbox = null; S.priv = null; S.me = null; S.vault = null; S.active = null; S.names = {};S.privacy=defaultInvitePolicy(); S.ens.clear(); S.invites.clear(); S.lock?.(); S.lock = null;
+  S.convs.clear(); S.inbox = null; S.priv = null; S.me = null; S.vault = null; S.active = null; S.names = {};S.importedArchives=[];S.privacy=defaultInvitePolicy(); S.ens.clear(); S.invites.clear(); S.lock?.(); S.lock = null;
   $('#invites').replaceChildren(); $('#messages').replaceChildren(); $('#privateBackup').textContent = ''; $('#app').hidden = true; $('#login').hidden = false;
   document.body.classList.remove('chatting');S.locking=false;S.autoLockMinutes=0;S.showArchived=false;document.title='KeyChat'; renderVault();
 }
@@ -480,7 +482,29 @@ async function attachmentTask(task){
 }
 const idleLock=new IdleLock(()=>{logout().catch(report);});
 setInterval(()=>idleLock.check(),1000);
+let backupBusy=false,backupEpoch=0;
+function clearHistoryBackupUI(){backupEpoch++;$('#backupPassword').type='password';$('#backupPassword').value='';$('#historyBackupFile').value='';$('#importedHistory').replaceChildren();$('#historyArchiveList').replaceChildren();}
+function renderHistoryArchives(){
+ const list=$('#historyArchiveList');list.replaceChildren();$('#importedHistory').replaceChildren();
+ for(const item of S.importedArchives){const row=el('div','button-row'),open=el('button','secondary',new Date(item.archive.createdAt).toLocaleString()),remove=el('button','quiet',t('Delete imported archive'));
+ open.onclick=()=>{const box=$('#importedHistory');box.replaceChildren();for(const c of item.archive.conversations){const section=el('section','backup-conversation');section.append(el('h3','',c.title));let shown=0;const more=el('button','text-button',t('Show more messages')),messages=el('div','');const append=()=>{for(const m of c.messages.slice(shown,shown+100)){const line=el('p','');line.append(el('small','',new Date(m.ts).toLocaleString()+' · '+short(m.from)),el('span','',m.type==='text'?m.text:t('Attachment reference only')+': '+m.name));messages.append(line);}shown+=100;more.hidden=shown>=c.messages.length;};more.onclick=append;append();section.append(messages,more);box.append(section);}};
+ remove.onclick=run(async()=>{S.importedArchives=S.importedArchives.filter(x=>x!==item);await persist();renderHistoryArchives();});row.append(open,remove);list.append(row);}
+}
+async function historyBackupOperation(action){
+ if(backupBusy)return;if(!S.me||S.locking)return;const owner=S.me,epoch=backupEpoch,password=$('#backupPassword').value;backupBusy=true;$('#historyExport').disabled=$('#historyImport').disabled=true;
+ const guard=()=>{if(S.me!==owner||S.locking||epoch!==backupEpoch)throw new Error(t('Cancelled'));};
+ try{
+  if(action==='export'){
+   const source=historyArchive(owner.address,[...S.convs.values()]);const sealed=await sealHistory(source,password);guard();const url=URL.createObjectURL(new Blob([sealed],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='keychat-history.kch';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }else{
+   if(!S.vault)throw new Error(t('Save a local vault first'));const file=$('#historyBackupFile').files[0];if(!file)return;if(file.size>8*1024*1024)throw new Error(t('History backup is too large'));const source=await file.text();guard();const item=await openHistory(source,password,owner.address);guard();
+   if(!S.importedArchives.some(x=>x.id===item.id)){if(S.importedArchives.length>=3)throw new Error(t('Delete an imported archive before adding another'));S.importedArchives.push(item);await persist();guard();}renderHistoryArchives();toast(t('History imported as a read-only archive'));
+  }
+ }finally{$('#backupPassword').value='';$('#historyBackupFile').value='';backupBusy=false;$('#historyExport').disabled=$('#historyImport').disabled=false;}
+}
 function bind() {
+  $('#historyBackup').onclick=()=>{renderHistoryArchives();$('#historyBackupDialog').showModal();};$('#historyBackupDialog').addEventListener('close',clearHistoryBackupUI);
+  $('#generateRecoveryCode').onclick=()=>{$('#backupPassword').value=newRecoveryCode();$('#backupPassword').type='text';};$('#historyExport').onclick=run(()=>historyBackupOperation('export'));$('#historyImport').onclick=run(()=>historyBackupOperation('import'));
   $('#recordVoice').onclick=run(startVoice);$('#voiceStop').onclick=()=>voice?.stop();$('#voiceDialog').addEventListener('close',clearVoice);$('#audioPreviewDialog').addEventListener('close',clearAudio);
   $('#voiceSend').onclick=run(async()=>{const blob=voiceBlob,c=voiceConv;if(!blob||!c)return;const extension=blob.type.includes('mp4')?'m4a':blob.type.includes('ogg')?'ogg':'webm';const file=new File([blob],'voice.'+extension,{type:blob.type});$('#voiceDialog').close();await attachmentTask(async(options,guard)=>{const payload=await uploadFile(c,file,options);guard();if(S.convs.get(c.id)!==c)throw new Error(t('Conversation unavailable'));$('#cancelTransfer').disabled=true;$('#transferLabel').textContent=t('Sending attachment');await c.sendPayload({...payload,voice:true},guard);});});
   $('#cancelTransfer').onclick=cancelTransfer;$('#imagePreviewDialog').addEventListener('close',clearPreview);$('#previewImage').onerror=()=>{clearPreview();$('#imagePreviewDialog').close();report(new Error('Invalid image'));};

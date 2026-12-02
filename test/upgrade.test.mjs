@@ -177,3 +177,11 @@ test('voice recorder stops captures returned after cancellation and rejects acti
  try{const recorder=new VoiceRecorder({ready:()=>{ready=true;}}),pending=recorder.start();recorder.close();resolve({getTracks:()=>[{stop:()=>{stopped=true;}}]});await pending;assert.equal(stopped,true);assert.equal(ready,false);assert.throws(()=>audioType(new TextEncoder().encode('<svg onload="alert(1)">')),/Unsupported/);assert.equal(audioType(new Uint8Array([0x1a,0x45,0xdf,0xa3])),'audio/webm');}
  finally{globalThis.MediaRecorder=previousRecorder;if(previousNavigator)Object.defineProperty(globalThis,'navigator',previousNavigator);else delete globalThis.navigator;}
 });
+
+test('history backups exclude live state, authenticate content and enforce identity and size limits',async()=>{
+ const {historyArchive,sealHistory,openHistory,validateArchive,newRecoveryCode}=await import('../src/client/history-backup.js');const address=accountOf(newPrivateKey()).address,now=Date.now(),password=newRecoveryCode();
+ const archive=historyArchive(address,[{id:'room',kind:'room',title:'Archive title',history:true,retention:7,ratchet:{secret:'MUST_NOT_EXPORT'},root:'MUST_NOT_EXPORT',outbox:['MUST_NOT_EXPORT'],msgs:[{id:'a'.repeat(32),type:'text',text:'Retained secret',from:address,ts:now},{id:'b'.repeat(32),type:'file',name:'sample.txt',size:12,key:'MUST_NOT_EXPORT',from:address,ts:now}]}],now);
+ assert.ok(!JSON.stringify(archive).includes('MUST_NOT_EXPORT'));const sealed=await sealHistory(archive,password);assert.ok(!sealed.includes('Retained secret'));assert.deepEqual((await openHistory(sealed,password,address)).archive,archive);await assert.rejects(openHistory(sealed,'wrong-password-long',address),/wrong or file was modified/);await assert.rejects(openHistory(sealed,password,accountOf(newPrivateKey()).address),/original identity/);
+ const modified=JSON.parse(sealed);modified.ct=(modified.ct[0]==='A'?'B':'A')+modified.ct.slice(1);await assert.rejects(openHistory(JSON.stringify(modified),password,address),/wrong or file was modified/);assert.throws(()=>validateArchive({...archive,conversations:Array(101).fill(archive.conversations[0])}),/Invalid/);assert.equal(password.length,64);
+ const extra=validateArchive({...archive,ratchet:{secret:'bad'}});assert.equal(extra.ratchet,undefined);
+});

@@ -14,3 +14,5 @@
 .call-controls{flex-wrap:wrap}#callDeviceOptions{max-height:180px;overflow:auto}#callDeviceOptions label{margin:8px 0 4px}#callDeviceOptions select{padding:6px}#screenShareHint{color:inherit;max-width:420px}
 
 #voicePlayer,#audioPlayer{display:block;width:100%;margin:16px 0}
+
+#historyBackupDialog{width:min(720px,94vw)}#importedHistory{max-height:45vh;overflow:auto}.backup-conversation p{display:flex;flex-direction:column;gap:4px;white-space:pre-wrap;overflow-wrap:anywhere}.backup-conversation small{color:var(--muted)}
