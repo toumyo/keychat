@@ -185,3 +185,8 @@ test('history backups exclude live state, authenticate content and enforce ident
  const modified=JSON.parse(sealed);modified.ct=(modified.ct[0]==='A'?'B':'A')+modified.ct.slice(1);await assert.rejects(openHistory(JSON.stringify(modified),password,address),/wrong or file was modified/);assert.throws(()=>validateArchive({...archive,conversations:Array(101).fill(archive.conversations[0])}),/Invalid/);assert.equal(password.length,64);
  const extra=validateArchive({...archive,ratchet:{secret:'bad'}});assert.equal(extra.ratchet,undefined);
 });
+
+test('contact links cannot redirect origins or perform implicit actions',async()=>{
+ const {normalizeContacts,contactAddress,contactLink}=await import('../src/client/contacts.js');const address=accountOf(newPrivateKey()).address,origin='https://chat.example';
+ assert.equal(contactAddress(contactLink(address,origin),origin),address);assert.equal(contactAddress(address.toLowerCase(),origin),address);assert.throws(()=>contactAddress(contactLink(address,'https://evil.example'),origin),/Invalid/);assert.throws(()=>contactAddress(origin+'/?send=yes#contact='+address,origin),/Invalid/);assert.throws(()=>normalizeContacts([{address,name:'A'},{address:address.toLowerCase(),name:'B'}]),/Duplicate/);assert.deepEqual(normalizeContacts([{address,name:' Friend ',priv:'never'}]),[{address,name:'Friend'}]);
+});

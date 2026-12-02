@@ -1,3 +1,5 @@
+import QRCode from 'qrcode';
+import { normalizeContacts,contactAddress,contactLink } from './contacts.js';
 import { historyArchive,sealHistory,openHistory,newRecoveryCode,validateArchive } from './history-backup.js';
 import { cleanImage } from './image-clean.js';
 import { VoiceRecorder,audioType } from './voice-recorder.js';
@@ -20,8 +22,8 @@ import { t, setLanguage, localize } from './i18n.js';
 const $ = s=>document.querySelector(s);
 const el = (tag,cls,text)=>{ const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 const short = a=>a.slice(0,6)+'…'+a.slice(-4);
-const S = { priv:null, me:null, vault:null, convs:new Map(), active:null, names:{}, ens:new Map(), inbox:null, config:null, save:Promise.resolve(), invites:new Set(), lock:null, storageFault:false, profile:null, reply:null, privacy:defaultInvitePolicy(), privacyReady:Promise.resolve(false),autoLockMinutes:0,locking:false,showArchived:false,importedArchives:[] };
-const nameOf = a=>S.names[a] || S.ens.get(a) || short(a);
+const S = { priv:null, me:null, vault:null, convs:new Map(), active:null, names:{}, ens:new Map(), inbox:null, config:null, save:Promise.resolve(), invites:new Set(), lock:null, storageFault:false, profile:null, reply:null, privacy:defaultInvitePolicy(), privacyReady:Promise.resolve(false),autoLockMinutes:0,locking:false,showArchived:false,importedArchives:[],contacts:[] };
+const nameOf = a=>S.names[a] || S.contacts.find(c=>c.address===a)?.name || S.ens.get(a) || short(a);
 function toast(text) { $('#notice').textContent = text; $('#notice').hidden = false; clearTimeout(toast.timer); toast.timer = setTimeout(()=>$('#notice').hidden = true,6000); }
 const report = e=>toast(t(e?.message || String(e)));
 function run(fn) { return async e=>{ e?.preventDefault(); try { await fn(e); } catch (error) { report(error); } }; }
@@ -42,7 +44,7 @@ async function human(action) {
 }
 function persist() {
   if (!S.priv) return Promise.resolve();
-  const state = JSON.parse(JSON.stringify({ schema:2,address:S.me.address,names:S.names,privacy:S.privacy,autoLockMinutes:S.autoLockMinutes,importedArchives:S.importedArchives,convs:[...S.convs.values()].map(c=>c.export()) }));
+  const state = JSON.parse(JSON.stringify({ schema:2,address:S.me.address,names:S.names,privacy:S.privacy,autoLockMinutes:S.autoLockMinutes,importedArchives:S.importedArchives,contacts:S.contacts,convs:[...S.convs.values()].map(c=>c.export()) }));
   const key = S.vault;
   const namesKey = kdf(unhex(S.priv),enc.encode(S.me.address),'local-aliases');
   S.save = S.save.catch(()=>{}).then(async()=>{
@@ -60,13 +62,13 @@ async function acquireIdentity(address) {
 }
 async function login(priv,key = null) {
   priv = normalizePriv(priv); const me = accountOf(priv); await acquireIdentity(me.address);
-  let saved,importedArchives;
-  try { saved = key ? await loadState(key) : null; if (saved && saved.address !== me.address) throw new Error('Vault identity mismatch');importedArchives=(saved?.importedArchives||[]).slice(-3).map(item=>({id:item.id,archive:validateArchive(item.archive)})); }
+  let saved,importedArchives,contacts;
+  try { saved = key ? await loadState(key) : null; if (saved && saved.address !== me.address) throw new Error('Vault identity mismatch');contacts=normalizeContacts(saved?.contacts||[]);importedArchives=(saved?.importedArchives||[]).slice(-3).map(item=>({id:item.id,archive:validateArchive(item.archive)})); }
   catch (error) { S.lock?.(); S.lock = null; throw error; }
   S.priv = priv; S.me = me; S.vault = key; S.storageFault=false;S.locking=false;S.autoLockMinutes=key&&LOCK_MINUTES.includes(saved?.autoLockMinutes)?saved.autoLockMinutes:0;
   $('#privInput').value = ''; $('#localPassword').value = ''; $('#login').hidden = true; $('#app').hidden = false;
   $('#meAddr').textContent = me.address; $('#meAvatar').replaceChildren(avatar(me.address));
-  S.importedArchives=importedArchives;
+  S.importedArchives=importedArchives;S.contacts=contacts;
   S.names = saved?.names || {};S.privacy=saved?.privacy?normalizeInvitePolicy(saved.privacy):defaultInvitePolicy();
   if (!saved) {
     const aliases = localStorage.getItem('keychat.v2.aliases.'+me.address);
@@ -76,18 +78,18 @@ async function login(priv,key = null) {
   for (const data of saved?.convs || []) { const c = Conv.restore(data); S.convs.set(c.id,c); c.connect(); }
   S.showArchived=false;S.active = [...S.convs.values()].find(c=>!c.archived)?.id || null;
   if (S.active) document.body.classList.add('chatting');
-  idleLock.configure(S.autoLockMinutes);$('#autoLockMinutes').value=String(S.autoLockMinutes);render();
+  idleLock.configure(S.autoLockMinutes);$('#autoLockMinutes').value=String(S.autoLockMinutes);render();if(pendingContact){const address=pendingContact;pendingContact=null;if(address!==S.me.address){$('#dmAddr').value=address;$('#dmDialog').showModal();}}
 }
 async function logout() {
   if(S.locking||!S.me)return;S.locking=true;idleLock.stop();cancelTransfer();clearPreview();clearVoice();clearAudio();
   // Hide sensitive UI and revoke live capabilities before waiting for disk I/O.
   $('#app').hidden=true;for(const d of document.querySelectorAll('dialog[open]'))d.close();
-  clearHistoryBackupUI();$('#privateBackup').textContent='';$('#text').value='';$('#messages').replaceChildren();
+  $('#contactList').replaceChildren();$('#contactName').value='';$('#contactAddress').value='';clearHistoryBackupUI();$('#privateBackup').textContent='';$('#text').value='';$('#messages').replaceChildren();
   aiConnection.disconnect();calls.close();
   for (const c of S.convs.values()) {clearInterval(c.flushTimer);c.sock?.close();} S.inbox?.close();
   try { await persist(); } catch(error) { report(error); }
   for (const d of document.querySelectorAll('dialog[open]')) d.close();
-  S.convs.clear(); S.inbox = null; S.priv = null; S.me = null; S.vault = null; S.active = null; S.names = {};S.importedArchives=[];S.privacy=defaultInvitePolicy(); S.ens.clear(); S.invites.clear(); S.lock?.(); S.lock = null;
+  S.convs.clear(); S.inbox = null; S.priv = null; S.me = null; S.vault = null; S.active = null; S.names = {};S.importedArchives=[];S.contacts=[];S.privacy=defaultInvitePolicy(); S.ens.clear(); S.invites.clear(); S.lock?.(); S.lock = null;
   $('#invites').replaceChildren(); $('#messages').replaceChildren(); $('#privateBackup').textContent = ''; $('#app').hidden = true; $('#login').hidden = false;
   document.body.classList.remove('chatting');S.locking=false;S.autoLockMinutes=0;S.showArchived=false;document.title='KeyChat'; renderVault();
 }
@@ -482,6 +484,17 @@ async function attachmentTask(task){
 }
 const idleLock=new IdleLock(()=>{logout().catch(report);});
 setInterval(()=>idleLock.check(),1000);
+let pendingContact=null;
+function renderContacts(){
+ const box=$('#contactList');box.replaceChildren();const query=$('#contactSearch').value.trim().toLowerCase();
+ for(const contact of S.contacts.filter(c=>(c.address+' '+c.name).toLowerCase().includes(query))){const row=el('div','contact-row'),label=el('div','');label.append(el('strong','',contact.name||short(contact.address)),el('small','address',contact.address));
+ const edit=el('button','text-button',t('Edit contact'));edit.onclick=()=>{$('#contactAddress').value=contact.address;$('#contactName').value=contact.name;};
+ const chat=el('button','secondary',t('Message contact'));chat.onclick=run(async()=>{$('#contactsDialog').close();$('#dmAddr').value=contact.address;$('#dmDialog').showModal();});
+ const remove=el('button','quiet',t('Remove contact'));remove.onclick=run(async()=>{S.contacts=S.contacts.filter(c=>c.address!==contact.address);await persist();renderContacts();render();});row.append(label,edit,chat,remove);box.append(row);}
+}
+async function showContactCode(){
+ const owner=S.me;if(!owner||S.locking)return;const link=contactLink(owner.address,location.origin);$('#contactLink').value=link;await QRCode.toCanvas($('#contactQR'),link,{width:256,margin:4,errorCorrectionLevel:'M'});if(S.me!==owner||S.locking)return;$('#contactQRDialog').showModal();
+}
 let backupBusy=false,backupEpoch=0;
 function clearHistoryBackupUI(){backupEpoch++;$('#backupPassword').type='password';$('#backupPassword').value='';$('#historyBackupFile').value='';$('#importedHistory').replaceChildren();$('#historyArchiveList').replaceChildren();}
 function renderHistoryArchives(){
@@ -503,6 +516,9 @@ async function historyBackupOperation(action){
  }finally{$('#backupPassword').value='';$('#historyBackupFile').value='';backupBusy=false;$('#historyExport').disabled=$('#historyImport').disabled=false;}
 }
 function bind() {
+  $('#contactQRDialog').addEventListener('close',()=>{$('#contactLink').value='';const canvas=$('#contactQR');canvas.getContext('2d').clearRect(0,0,canvas.width,canvas.height);});
+  $('#contacts').onclick=()=>{renderContacts();$('#contactsDialog').showModal();};$('#contactSearch').oninput=renderContacts;$('#myContactQR').onclick=run(showContactCode);$('#copyContactLink').onclick=run(()=>navigator.clipboard.writeText($('#contactLink').value));
+  $('#contactForm').onsubmit=run(async()=>{const address=contactAddress($('#contactAddress').value,location.origin),name=$('#contactName').value.trim();if(address===S.me.address)throw new Error(t('Choose another person'));const contacts=S.contacts.filter(c=>c.address!==address);contacts.push({address,name});S.contacts=normalizeContacts(contacts);await persist();$('#contactAddress').value='';$('#contactName').value='';renderContacts();render();});
   $('#historyBackup').onclick=()=>{renderHistoryArchives();$('#historyBackupDialog').showModal();};$('#historyBackupDialog').addEventListener('close',clearHistoryBackupUI);
   $('#generateRecoveryCode').onclick=()=>{$('#backupPassword').value=newRecoveryCode();$('#backupPassword').type='text';};$('#historyExport').onclick=run(()=>historyBackupOperation('export'));$('#historyImport').onclick=run(()=>historyBackupOperation('import'));
   $('#recordVoice').onclick=run(startVoice);$('#voiceStop').onclick=()=>voice?.stop();$('#voiceDialog').addEventListener('close',clearVoice);$('#audioPreviewDialog').addEventListener('close',clearAudio);
@@ -591,6 +607,7 @@ async function init() {
   const theme = localStorage.getItem('keychat.theme') || 'wechat'; document.documentElement.dataset.theme = theme; $('#theme').value = theme;
   setLanguage(localStorage.getItem('keychat.language') || navigator.language); localize(); bind(); renderVault();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(report);
+  if(location.hash.startsWith('#contact=')){try{pendingContact=contactAddress(location.href,location.origin);}catch(error){report(error);}history.replaceState(null,'',location.pathname+location.search);}
   $('#login').hidden = false;
 }
 init().catch(report);
