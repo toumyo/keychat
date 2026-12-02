@@ -1,4 +1,4 @@
-# KeyChat v2
+# KeyChat v2.2
 
 [中文](README.md) · [Deployment](docs/DEPLOYMENT.md) · [Protocol](docs/PROTOCOL.md) · [Security](SECURITY.md)
 
@@ -67,3 +67,35 @@ This is a custom implementation, not Signal wire compatibility or an independent
 v2 intentionally breaks v1 room/session/ciphertext compatibility. Refresh all clients and establish new conversations. v1 API requests return 426. Read the [protocol and persistence inventory](docs/PROTOCOL.md) and [security policy](SECURITY.md).
 
 License: see [LICENSE](LICENSE) (BSD-style terms; original attribution retained).
+
+## v2.2 additions
+
+Optional public usernames are off by default. Enable them in Settings → Public username. Exact searches can send invitations; the recipient must accept. Names use 3–32 ASCII letters/digits/underscores, start with a letter, and are case-insensitive. Listings expire in 90 days; saving renews them. Released names are held for 30 days, then may be reassigned. Verify long-term identity using the chat address and safety code.
+
+Encrypted outboxes survive reload with a saved vault. Local message history is optional, encrypted in IndexedDB, and retained for 1/7/30 days (up to 2,000 messages; display/search show 100 matches). Delivery status means server acceptance or device receipt, never proof of reading. See [AI bridge / MCP setup](docs/AI.md) for explicitly scoped assistant access.
+
+## v2.2.1 conversation preferences
+
+Conversation settings now include pinning, message-alert muting, typing-status sharing and device receipts. Preferences are encrypted with the saved vault; without one they last only for the session. Muting hides badges, mentions and page-title alerts, while calls and invitation push remain unchanged. Disabling device receipts preserves server delivery acknowledgements. See [remaining work](docs/REMAINING.md).
+
+## v2.2.2 people and invitations
+
+Settings → People and invitations controls who may invite you (anyone, existing private conversations, nobody) and blocked chat addresses. Rules are stored as server-visible address metadata to filter offline invitations and push. Blocking suppresses new private content/calls and stops new sends, including AI sends; shared groups and existing history are unchanged. Unblocking resumes new messages without restoring suppressed content or automatically retrying pending sends. Messages already in transit cannot be recalled.
+
+## v2.2.3 automatic locking
+
+Settings offers opt-in auto-lock after 1/5/15/30 minutes without local interaction. A saved vault is required. Locking hides sensitive UI before storage completes, stops calls and revokes AI grants. Incoming messages and AI requests do not extend the timer. Browser suspension can delay execution; the deadline is checked again on visibility changes and before accepting further input. This is not an operating-system lock or a guarantee of JavaScript memory erasure.
+
+## v2.2.4 conversation archive
+
+Archive or restore a conversation in Conversation settings. Active and Archived views separate the lists; the archive entry shows the conversation count and non-muted unread messages. Archived conversations keep receiving messages and retain drafts, saved history, pending sends and privacy preferences. Archiving does not revoke AI grants or mute calls/notifications. A saved vault is required to retain the archive flag across sessions.
+
+## v2.2.5 AI contract and delivery status
+
+AI clients can query their own message delivery metadata with get_message_status under an existing send grant. Unknown status never implies failure; device receipt is not reading or receipt by every group member. The authenticated /v1/openapi.json endpoint and docs/openapi.json describe the HTTP contract; CI checks the generated document against runtime tool schemas. Restart local bridge/MCP processes when upgrading.
+
+## v2.2.6 Attachment experience
+
+Click to preview authenticated static PNG/JPEG images, limited to 4096 pixels per side. Transfers show progress and can be cancelled before the attachment enters the message outbox. Closing or locking releases the preview URL. HTML/SVG remain download-only. The 10 MiB / 24-hour limits remain; resumable uploads, voice messages and EXIF removal are not implemented. Cancelled uploads may leave ciphertext until TTL cleanup; expiry cannot erase downloaded copies.
+
+See [CHANGELOG](CHANGELOG.md) and [GitHub Releases](https://github.com/toumyo/keychat/releases) for each version.

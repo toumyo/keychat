@@ -21,3 +21,5 @@ export function validPacket(d) {
     typeof d.iv === 'string' && /^[A-Za-z0-9+/]{16}$/.test(d.iv) &&
     typeof d.ct === 'string' && d.ct.length <= LIMITS.maxCipher && /^[A-Za-z0-9+/]+={0,2}$/.test(d.ct);
 }
+
+export const profileMessage = (host,profile) => signedText('public-profile',host,'directory',profile);

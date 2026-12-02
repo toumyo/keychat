@@ -1,3 +1,4 @@
+import { writeSnapshot, readSnapshot, clearSnapshots } from './storage.js';
 import { random, b64, unb64, slowKey, kdf, aesKey, enc, encrypt, decrypt, normalizePriv, digest } from './crypto.js';
 const STORE = 'keychat.v2.vault';
 const STATE = 'keychat.v2.state';
@@ -20,6 +21,7 @@ export async function createVault(priv, mode, password) {
     credentialId = b64(new Uint8Array(credential.rawId)); key = await prf(credentialId, salt);
   } else key = await passwordWrap(password, unb64(salt));
   const sealed = await encrypt(key, normalizePriv(priv), 'keychat-v2/local-identity');
+  await clearSnapshots();
   localStorage.setItem(STORE, JSON.stringify({ v: 2, mode, salt, credentialId: credentialId || null, ...sealed }));
   localStorage.removeItem(STATE); return key;
 }
@@ -30,15 +32,9 @@ export async function unlockVault(password) {
   const priv = normalizePriv(await decrypt(key, v.iv, v.ct, 'keychat-v2/local-identity'));
   return { priv, key };
 }
-export async function saveState(key, value) {
-  if (!key) return;
-  localStorage.setItem(STATE, JSON.stringify(await encrypt(key, JSON.stringify(value), 'keychat-v2/local-state')));
-}
-export async function loadState(key) {
-  const s = localStorage.getItem(STATE); if (!s || !key) return null;
-  const d = JSON.parse(s); return JSON.parse(await decrypt(key, d.iv, d.ct, 'keychat-v2/local-state'));
-}
-export function forgetVault() { localStorage.removeItem(STORE); localStorage.removeItem(STATE); }
+export async function saveState(key,value) { if (key) await writeSnapshot(key,value); }
+export async function loadState(key) { return key ? readSnapshot(key) : null; }
+export async function forgetVault() { await clearSnapshots(); localStorage.removeItem(STORE); }
 // Never import a legacy plaintext key silently; offer the user an explicit migration.
 export function legacyKey() { return localStorage.getItem('keychat.priv') || sessionStorage.getItem('keychat.priv'); }
 export function removeLegacy() { localStorage.removeItem('keychat.priv'); sessionStorage.removeItem('keychat.priv'); }

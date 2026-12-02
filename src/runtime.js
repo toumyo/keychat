@@ -20,3 +20,10 @@ export class FileObject extends DurableObject {
   fetch(request) { return this.core.fetch(request); }
   alarm() { return this.core.alarm(); }
 }
+
+import { Directory as DirectoryCore } from './directory.js';
+export class Directory extends DurableObject {
+  constructor(ctx,env) { super(ctx,env); this.core=new DirectoryCore(ctx); }
+  fetch(request) { return this.core.fetch(request); }
+  alarm() { return this.core.alarm(); }
+}

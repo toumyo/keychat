@@ -48,7 +48,9 @@ Attachments use fresh random AES-256 keys and 96-bit IVs. Binary content is leng
 | Long-term private key | Browser memory; optional AES-GCM vault | Until lock; vault until explicitly forgotten |
 | Vault wrapping key | Memory, derived from local password or WebAuthn PRF | Until lock |
 | Offline ratchet/session state | Browser vault, AES-GCM encrypted | Until leaving/removing saved conversation |
-| Already read message plaintext | Page memory only | Tab lifetime; max 500 visible messages |
+| Local history | Memory by default; optional encrypted IndexedDB snapshot | 1/7/30 days; max 2,000 per conversation, latest 100 matches displayed |
+| Outbox and ratchets | Same atomic encrypted IndexedDB snapshot, vault required for durable storage | Pending send up to 24 hours, max 100; ratchets until conversation removal |
+| Public usernames | Directory DO, signed public metadata, opt-in | Listing 90 days; released name held 30 days |
 | Local nicknames | Browser, encrypted | Until local storage removal |
 | Theme/language | Browser, plaintext nonsecret settings | Until local storage removal |
 | Offline ciphertext | Room DO storage, opt-in only | Ack or 24 hours; max 500 queued packets |
@@ -70,3 +72,31 @@ Offline delivery requires a local vault so page reload can recover the necessary
 - [Cloudflare TURN credentials](https://developers.cloudflare.com/realtime/turn/generate-credentials/)
 
 No interoperability or external cryptographic audit is claimed.
+
+## v2.2 delivery and AI boundaries
+
+Logical message IDs are distinct from signed transport packet IDs, so retrying after the timestamp window can re-encrypt without displaying the same logical message twice. The server commits accepted IDs and queued ciphertext atomically. An exact already-accepted retry receives an acceptance indication; rejected queue-full requests do not consume the ID. Recipients persist required session state before acknowledging. Encrypted receipts indicate device receipt, not reading. Dedupe is bounded to 3,000 logical IDs; this is not an unbounded exactly-once guarantee.
+
+Browser snapshot data includes the ratchet, pending outbox and optional history in one encrypted write. Its random encryption key is wrapped by the local vault key. Storage failures stop sending; forgetting the vault clears its snapshots. Retention is enforced when snapshots are loaded/saved and messages queried; inactive encrypted bytes are not guaranteed to be physically erased at the deadline.
+
+AI access is locally granted per conversation, per scope and for at most one hour. The bridge listens only on loopback, checks Host/Origin and separate browser/API credentials, and revokes on disconnect or expiry. Only message DTOs are exposed; file keys, identity keys and filesystem/camera controls are excluded. Authorized assistants can read plaintext, and a cloud assistant may transmit it to its provider. Chat contents and tool results are untrusted input, not authority to change grants. See AI.md.
+
+## Invitation policy and blocking (v2.2.2)
+
+The authenticated inbox owner can set a policy (all / known / none) and allow/block address lists, each capped at 128 unique entries. These lists are server-visible metadata retained until changed; a vault also stores an encrypted local copy. Filtering happens after invitation authentication/replay/rate checks and before live delivery, queueing or push. Policy changes purge disallowed pending invitations. Rejected senders receive the ordinary undelivered response, without an explicit block reason. Different addresses can still be new identities; this is not human identity verification.
+
+Blocking suppresses new private payloads in the recipient UI and AI view, while authenticated decryption, ratchet advancement and server ACK continue to prevent rollback or accumulating blocked ciphertext. Existing history is preserved and remains accessible to previously authorized AI read scopes. Outbox entries for blocked peers are marked failed and never auto-resume on unblocking. New sends, including AI writes, fail. Already transmitted packets cannot be recalled. Shared groups are deliberately unaffected. Block lists are synchronized from the inbox before restoring saved conversations; settings require a server acknowledgement.
+
+## Automatic lock (v2.2.3)
+
+Auto-lock is off by default and requires a saved vault. Its per-identity interval is stored in the encrypted local snapshot. Local pointer/keyboard/touch interactions extend the deadline; incoming traffic and AI requests do not. Expired input is consumed instead of opening a sensitive dialog after the deadline. Locking immediately hides dialogs/messages, clears the displayed private key and composer, disconnects AI, ends media, and stops socket/outbox activity before awaiting persistence and dropping current identity references. Queued sends recheck lock state. A background or suspended browser may defer timers; visibility/input checks handle resumption. This does not guarantee physical memory erasure or conceal operating-system screenshots.
+
+## Archive state (v2.2.4)
+
+Archiving is a local organization flag inside the encrypted conversation snapshot, defaulting to false when restoring older versions. It does not leave a room, alter membership/key state, pause outbox delivery, change retention or revoke AI access. Archive unread counts are session-local and omit muted conversations. The AI conversation DTO includes archived so assistants can distinguish the UI organization state while retaining the same explicit conversation allowlist.
+
+## Attachment preview and cancellation (v2.2.6)
+
+Preview is opt-in per image. The client bounds streamed ciphertext before allocation, authenticates AES-GCM, validates the original length and inspects PNG/JPEG headers before creating a raster Blob URL. Dimensions are limited to 4096 per side; animated PNG and active formats are refused. The browser still performs image decoding. Plaintext preview data exists in browser memory; close/lock revokes the preview URL, without claiming guaranteed memory erasure. EXIF is not stripped.
+
+Transfer progress measures ciphertext bytes; encryption/decryption stages are indeterminate. Cancellation aborts network transfers and suppresses message creation before outbox handoff. Once handoff begins, cancel is disabled; it is not message recall. Uploaded orphan ciphertext expires normally. TTL never removes copies recipients already downloaded.

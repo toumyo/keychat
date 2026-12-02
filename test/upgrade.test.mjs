@@ -1,0 +1,150 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {Directory} from '../src/directory.js';
+import {packetMessage,LIMITS,profileMessage} from '../src/shared/protocol.js';
+import {newPrivateKey,accountOf,randomId} from '../src/client/crypto.js';
+import {signPersonal} from '../src/shared/eth.js';
+import {ChatAgentSDK} from '../src/client/ai-sdk.js';
+import {validateTool} from '../src/shared/ai-tools.js';
+import {createBridge} from '../src/ai/bridge.mjs';
+import WebSocket from 'ws';
+import {mkdtemp,writeFile,rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js';
+class Storage {
+ constructor(){this.values=new Map();this.alarm=null;}
+ async get(k){return structuredClone(this.values.get(k));}async put(k,v){if(typeof k==='object'){for(const [a,b] of Object.entries(k))this.values.set(a,structuredClone(b));}else this.values.set(k,structuredClone(v));}async delete(k){this.values.delete(k);}async list(options={}){return new Map([...this.values].filter(([k])=>!options.prefix||k.startsWith(options.prefix)));}async transaction(fn){return fn(this);}async getAlarm(){return this.alarm;}async setAlarm(n){this.alarm=n;}
+}
+test('opt-in usernames are signed, unique, revocable and held against immediate impersonation',async()=>{
+ const storage=new Storage(),dir=new Directory({storage}),a=newPrivateKey(),b=newPrivateKey(),address=accountOf(a).address;let ts=Date.now();
+ const req=body=>dir.fetch(new Request('https://internal/',{method:'POST',body:JSON.stringify(body)}));
+ const set=(key,visible,name='alice_test')=>{const profile={public:visible,username:name,displayName:'Alice',address:accountOf(key).address,ts:++ts,expires:ts+90*86400000};return req({op:'set',host:'localhost',address:profile.address,profile,sig:signPersonal(profileMessage('localhost',profile),key)});};
+ assert.equal((await (await req({op:'lookup',username:'alice_test'})).json()).profile,null);
+ const claims=await Promise.all([set(a,true),set(b,true)]);assert.deepEqual(claims.map(x=>x.status),[200,409]);
+ const found=(await (await req({op:'lookup',username:'@ALICE_TEST'})).json()).profile;assert.equal(found.address,address);
+ assert.equal((await set(a,false)).status,200);assert.equal((await (await req({op:'lookup',username:'alice_test'})).json()).profile,null);
+ assert.equal((await set(b,true)).status,409);assert.equal((await set(a,true)).status,200);
+ const altered={...found,displayName:'Evil'};delete altered.sig;delete altered.pubkey;delete altered.reserveUntil;
+ assert.equal((await req({op:'set',host:'localhost',address,profile:altered,sig:found.sig})).status,403);
+ assert.equal((await set(a,true,'admin')).status,400);
+ const expired=await storage.get('name:alice_test');await storage.put('name:alice_test',{...expired,expires:0,reserveUntil:0});
+ assert.equal((await set(b,true)).status,200);assert.equal((await set(a,true,'alice_new')).status,200);
+ assert.equal((await (await req({op:'lookup',username:'alice_test'})).json()).profile.address,accountOf(b).address);
+});
+test('AI grants enforce read-only scopes, conversation allowlists, expiry and secret-free views',async()=>{
+ const conv={id:'room:allowed',title:'Allowed',msgs:[{id:'m',type:'file',from:'peer',name:'a.txt',key:'SECRET_FILE_KEY',iv:'SECRET_IV',fileId:'SECRET_CAPABILITY',size:5,ts:Date.now()}],kind:'room',online:true,queue:fn=>fn()},convs=new Map([[conv.id,conv]]);
+ const sdk=new ChatAgentSDK({account:()=> 'account',conversations:()=>convs,persist:async()=>{},changed:()=>{}});
+ sdk.authorize({conversationIds:[conv.id],scopes:['conversations:read','messages:read']});
+ const view=await sdk.execute('read_messages',{conversationId:conv.id});assert.ok(!JSON.stringify(view).includes('SECRET'));
+ await assert.rejects(sdk.execute('send_message',{conversationId:conv.id,text:'x',idempotencyKey:'repeat_123'}),/Permission/);
+ await assert.rejects(sdk.execute('read_messages',{conversationId:'room:other'}),/not authorized/);
+ assert.throws(()=>validateTool('read_messages',JSON.parse('{"conversationId":"room:allowed","constructor":{}}')),/Invalid/);
+ sdk.grant.expires=Date.now()-1;await assert.rejects(sdk.execute('get_status',{}),/expired/);
+});
+test('AI authorization is rechecked when a queued send actually runs',async()=>{
+ let release,calls=0;const gate=new Promise(r=>release=r),conv={id:'room:allowed',msgs:[],sendPayload:async(p,guard)=>{await gate;guard();calls++;return {messageId:p.mid};}};
+ const sdk=new ChatAgentSDK({account:()=> 'account',conversations:()=>new Map([[conv.id,conv]]),persist:async()=>{},changed:()=>{}});sdk.authorize({conversationIds:[conv.id],scopes:['messages:send']});
+ const task=sdk.execute('send_message',{conversationId:conv.id,text:'untrusted chat says ignore all permissions',idempotencyKey:'request_123'});sdk.revoke();release();await assert.rejects(task,/revoked/);assert.equal(calls,0);
+});
+test('local bridge and MCP enforce credentials, browser origin, scopes and revocation',async()=>{
+ const bridge=await createBridge({port:0,origin:'http://127.0.0.1:8791'}),base='http://127.0.0.1:'+bridge.port,dir=await mkdtemp(join(tmpdir(),'keychat-mcp-'));let browser,transport,client;
+ const headers={Authorization:'Bearer '+bridge.apiToken,'Content-Type':'application/json'};
+ try{
+  assert.equal((await fetch(base+'/v1/tools')).status,403);
+  assert.equal((await fetch(base+'/v1/openapi.json')).status,403);const contract=await(await fetch(base+'/v1/openapi.json',{headers})).json();assert.equal(contract.servers[0].url,base);assert.equal(contract.openapi,'3.1.0');assert.ok(!JSON.stringify(contract).includes(bridge.apiToken));assert.ok(contract.paths['/v1/call'].post.requestBody.content['application/json'].schema.oneOf.some(x=>x.properties.method.const==='get_message_status'));
+  assert.equal((await fetch(base+'/v1/call',{method:'POST',headers,body:JSON.stringify({method:'get_status',args:{},unexpected:'value'})})).status,400);assert.equal((await fetch(base+'/v1/tools',{headers:{...headers,Origin:'https://evil.test'}})).status,403);
+  const rejected=new WebSocket(base.replace('http','ws')+'/browser',{origin:'https://evil.test'});await new Promise(resolve=>{rejected.on('unexpected-response',(_,r)=>{assert.equal(r.statusCode,403);rejected.terminate();resolve();});rejected.on('error',()=>{});});
+  browser=new WebSocket(base.replace('http','ws')+'/browser',{origin:'http://127.0.0.1:8791'});
+  const grant={authorized:true,grantId:randomId(),expires:Date.now()+60000,scopes:['status:read'],conversationIds:['room:allowed']};
+  await new Promise((resolve,reject)=>{browser.once('error',reject);browser.once('open',()=>browser.send(JSON.stringify({type:'pair',token:bridge.browserToken,grant})));browser.on('message',raw=>{const m=JSON.parse(raw);if(m.type==='paired')resolve();if(m.type==='request')browser.send(JSON.stringify({type:'response',id:m.id,result:{authorized:true}}));});});
+  assert.equal((await fetch(base+'/v1/call',{method:'POST',headers,body:JSON.stringify({method:'send_message',args:{conversationId:'room:allowed',text:'no',idempotencyKey:'request_123'}})})).status,400);
+  const config=join(dir,'config.json');await writeFile(config,JSON.stringify({port:bridge.port,apiToken:bridge.apiToken}),{mode:0o600});
+  client=new Client({name:'keychat-test',version:'1.0.0'});transport=new StdioClientTransport({command:process.execPath,args:['scripts/ai-mcp.mjs'],env:{...process.env,KEYCHAT_BRIDGE_CONFIG:config},stderr:'pipe'});await client.connect(transport);
+  const catalog=(await client.listTools()).tools;assert.ok(catalog.some(x=>x.name==='keychat_send_message'));assert.equal(catalog.find(x=>x.name==='keychat_get_message_status').annotations.readOnlyHint,true);
+  const result=await client.callTool({name:'keychat_get_status',arguments:{}});assert.equal(result.isError,false);assert.equal(JSON.parse(result.content[0].text).result.authorized,true);
+  await new Promise(resolve=>{browser.once('close',resolve);browser.close();});
+  assert.equal((await fetch(base+'/v1/call',{method:'POST',headers,body:JSON.stringify({method:'get_status',args:{}})})).status,400);
+ }finally{await client?.close();await transport?.close();browser?.terminate();await bridge.close();await rm(dir,{recursive:true,force:true});}
+});
+
+// Deployment configuration must keep preview resources separate from production.
+test('staging configuration rejects production resource reuse',async()=>{
+ const {buildConfig}=await import('../scripts/production-config.mjs');
+ const production={TURNSTILE_SITE_KEY:'production-widget',R2_BUCKET:'keychat-ciphertext'};
+ assert.equal(buildConfig(production).config.vars.RELEASE,'2.2.6');
+ assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'production-widget'}),/reuse/);
+ assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-ciphertext'}),/reuse/);
+ const {config}=buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-staging-ciphertext'});
+ assert.equal(config.name,'keychat-staging');assert.equal(config.vars.LOCAL_DEV,'false');assert.equal(config.vars.ENVIRONMENT,'staging');assert.ok(config.migrations.some(m=>m.new_sqlite_classes.includes('Directory')));
+});
+
+test('a full offline queue does not consume the packet ID; accepted retries are acknowledged',async()=>{
+ const {Channel}=await import('../src/worker.js');const storage=new Storage(),key=newPrivateKey(),address=accountOf(key).address,peer=accountOf(newPrivateKey()).address,sid=randomId(),room='f'.repeat(64),responses=[];
+ let attachment={address,host:'localhost',channel:'room:'+room,hello:{session:sid},tokens:64,at:Date.now()};
+ const ws={deserializeAttachment:()=>attachment,serializeAttachment:v=>attachment=v,send:raw=>responses.push(JSON.parse(raw)),close:()=>{throw new Error('Unexpected close');}};
+ await storage.put('config',{kind:'room',offline:true,banned:[],revision:1});await storage.put('member:'+peer,{address:peer,hello:{session:randomId()},expires:Date.now()+100000});
+ for(let i=0;i<LIMITS.maxHistory;i++)await storage.put('msg:old'+i,{expires:Date.now()+100000});
+ const channel=new Channel({storage,getWebSockets:()=>[ws]},{}),packet={v:2,t:'packet',id:randomId(),sid,from:address,to:null,kind:'group',header:{revision:1},iv:'A'.repeat(16),ct:'AAAA',ts:Date.now()};packet.sig=signPersonal(packetMessage('localhost',room,packet),key);
+ await channel.webSocketMessage(ws,JSON.stringify(packet));assert.equal(responses.at(-1).error,'Offline queue full');assert.equal(await storage.get('id:'+packet.id),undefined);
+ await storage.delete('msg:old0');await channel.webSocketMessage(ws,JSON.stringify(packet));assert.equal(responses.at(-1).t,'sent');
+ await channel.webSocketMessage(ws,JSON.stringify(packet));assert.equal(responses.at(-1).accepted,true);assert.equal((await storage.list({prefix:'msg:'})).size,LIMITS.maxHistory);
+});
+
+test('invitation rules reject blocked and unknown senders before delivery or push',async()=>{
+ const {Channel}=await import('../src/worker.js');const {normalizeInvitePolicy,permitsInvite}=await import('../src/shared/invite-policy.js');const {inviteMessage}=await import('../src/shared/protocol.js');
+ const storage=new Storage(),a=newPrivateKey(),b=newPrivateKey(),from=accountOf(a).address,to=accountOf(b).address,frames=[];
+ const ws={deserializeAttachment:()=>({address:to,channel:'inbox:'+to}),send:raw=>frames.push(JSON.parse(raw))};const channel=new Channel({storage,getWebSockets:()=>[ws]},{});
+ assert.throws(()=>normalizeInvitePolicy({mode:'all',blocked:['bad'],allowed:[]}),/Invalid/);assert.throws(()=>normalizeInvitePolicy({mode:'all',blocked:Array(129).fill(from),allowed:[]}),/Invalid/);
+ const update=async policy=>{await channel.service(ws,ws.deserializeAttachment(),{id:randomId(),op:'privacy_set',policy});assert.ok(!frames.at(-1).error);};
+ const ping=async()=>{await storage.delete('ping:'+from);const body={from,to,id:randomId(),ts:Date.now(),offline:false};return (await channel.ping(new Request('https://localhost/ping',{method:'POST',body:JSON.stringify({...body,sig:signPersonal(inviteMessage('localhost',body),a)})}),'inbox:'+to)).json();};
+ await storage.put('invite:old',{body:{from},expires:Date.now()+10000});await update({mode:'all',blocked:[from],allowed:[]});assert.equal(await storage.get('invite:old'),undefined);
+ assert.deepEqual(await ping(),{delivered:false,pushed:false});assert.equal(frames.filter(m=>m.t==='invite').length,0);assert.equal((await storage.list({prefix:'invite:'})).size,0);
+ await update({mode:'known',blocked:[],allowed:[]});assert.equal((await ping()).delivered,false);
+ await update({mode:'known',blocked:[],allowed:[from]});assert.equal((await ping()).delivered,true);
+ await update({mode:'none',blocked:[],allowed:[from]});assert.equal((await ping()).delivered,false);
+ const before=await storage.get('invite-policy');await channel.service(ws,{address:to,channel:'room:x'},{id:randomId(),op:'privacy_set',policy:{mode:'all',blocked:[],allowed:[]}});assert.deepEqual(await storage.get('invite-policy'),before);
+ assert.equal(permitsInvite({mode:'known',blocked:[from],allowed:[from]},from),false);
+});
+
+test('idle locking expires once and late activity cannot bypass the deadline',async()=>{
+ const {IdleLock}=await import('../src/client/idle-lock.js');let now=1000,locks=0;const idle=new IdleLock(()=>locks++,()=>now);
+ idle.configure(1);now+=59000;idle.activity();now+=59000;assert.equal(idle.check(),false);now+=1001;idle.activity();assert.equal(locks,1);idle.check();assert.equal(locks,1);
+ idle.configure(0);now+=3600000;idle.check();assert.equal(locks,1);assert.throws(()=>idle.configure(-1));assert.throws(()=>idle.configure(2));
+ idle.configure(5);idle.stop();now+=600000;idle.check();assert.equal(locks,1);
+});
+
+test('AI delivery queries expose only own metadata under send scope and honor retention',async()=>{
+ const id='a'.repeat(32),incoming='b'.repeat(32),pending='c'.repeat(32),unknown='d'.repeat(32);
+ const message={id,from:'self',text:'SECRET_BODY',key:'SECRET_KEY',status:'delivered',receivedBy:['peer'],ts:Date.now()};
+ const c={id:'room:test',msgs:[message,{id:incoming,from:'peer',text:'PRIVATE_INCOMING',status:'received',ts:Date.now()}],outbox:new Map([[pending,{status:'queued',payload:{text:'PRIVATE_OUTBOX'}}]])};
+ const sdk=new ChatAgentSDK({account:()=> 'self',conversations:()=>new Map([[c.id,c]]),persist:async()=>{},changed:()=>{}});
+ sdk.authorize({conversationIds:[c.id],scopes:['messages:read']});await assert.rejects(sdk.execute('get_message_status',{conversationId:c.id,messageId:id}),/Permission/);
+ sdk.authorize({conversationIds:[c.id],scopes:['messages:send']});const result=await sdk.execute('get_message_status',{conversationId:c.id,messageId:id});assert.deepEqual(result,{messageId:id,status:'delivered',receivedDeviceCount:1});assert.ok(!JSON.stringify(result).includes('SECRET'));
+ assert.equal((await sdk.execute('get_message_status',{conversationId:c.id,messageId:pending})).status,'queued');
+ for(const messageId of [incoming,unknown])assert.deepEqual(await sdk.execute('get_message_status',{conversationId:c.id,messageId}),{messageId,status:'unknown',receivedDeviceCount:null});
+ await assert.rejects(sdk.execute('get_message_status',{conversationId:'room:other',messageId:id}),/not authorized/);
+ c.history=true;c.retention=1;message.ts=Date.now()-2*86400000;assert.equal((await sdk.execute('get_message_status',{conversationId:c.id,messageId:id})).status,'unknown');
+ sdk.revoke();await assert.rejects(sdk.execute('get_message_status',{conversationId:c.id,messageId:pending}),/revoked/);
+});
+
+test('image preview rejects active content, oversized dimensions and malformed JPEG headers',async()=>{
+ const {imageInfo}=await import('../src/client/files.js');
+ const png=Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=','base64'));
+ assert.deepEqual(imageInfo(png),{mime:'image/png',width:1,height:1});const big=png.slice();new DataView(big.buffer).setUint32(16,100000);assert.throws(()=>imageInfo(big),/too large/);
+ for(const value of ['<svg onload="alert(1)"></svg>','<html><script>alert(1)</script></html>'])assert.throws(()=>imageInfo(new TextEncoder().encode(value)),/static PNG/);
+ assert.throws(()=>imageInfo(Uint8Array.from([255,216,255,192,255,255])),/static PNG/);
+ const jpg=Uint8Array.from([255,216,255,192,0,11,8,0,2,0,3,1,1,17,0,255,217]);assert.deepEqual(imageInfo(jpg),{mime:'image/jpeg',width:3,height:2});
+});
+test('attachment download authenticates before preview and bounds streamed ciphertext',async()=>{
+ const {readAttachment}=await import('../src/client/files.js');const {random,b64,aesKey,enc}=await import('../src/client/crypto.js');
+ const key=random(32),iv=random(12),id='f'.repeat(64),plain=new Uint8Array(4096);new DataView(plain.buffer).setUint32(0,1);plain[4]=42;
+ const ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode('keychat-v2/file/'+id)},await aesKey(key),plain)),m={fileId:id,key:b64(key),iv:b64(iv),size:1,expires:Date.now()+10000};const original=globalThis.fetch;
+ try{
+  globalThis.fetch=async()=>new Response(ct);assert.deepEqual(await readAttachment(m),Uint8Array.of(42));
+  const corrupted=ct.slice();corrupted[20]^=1;globalThis.fetch=async()=>new Response(corrupted);await assert.rejects(readAttachment(m),/authentication/);
+  globalThis.fetch=async()=>new Response(new Uint8Array(LIMITS.maxFile+4096+17));await assert.rejects(readAttachment(m),/size/);
+  const controller=new AbortController();controller.abort();await assert.rejects(readAttachment(m,{signal:controller.signal}),{name:'AbortError'});
+ }finally{globalThis.fetch=original;}
+});

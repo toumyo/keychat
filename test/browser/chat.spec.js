@@ -1,6 +1,7 @@
 import { test,expect } from '@playwright/test';
 import { newPrivateKey,accountOf } from '../../src/client/crypto.js';
-async function context(browser){const c=await browser.newContext({permissions:['camera','microphone']});await c.addInitScript(()=>{if(!localStorage.getItem('keychat.language'))localStorage.setItem('keychat.language','en');});return c;}
+let contextNumber=0;
+async function context(browser){const c=await browser.newContext({permissions:['camera','microphone'],extraHTTPHeaders:{'CF-Connecting-IP':'192.0.2.'+(++contextNumber)}});await c.addInitScript(()=>{if(!localStorage.getItem('keychat.language'))localStorage.setItem('keychat.language','en');});return c;}
 async function login(page,key,saved=false){if(process.env.DEBUG_WIRE){const label=accountOf(key).address.slice(0,8);page.on('websocket',ws=>{for(const direction of ['framesent','framereceived'])ws.on(direction,event=>{try{const d=JSON.parse(event.payload);console.log(label,direction,d.t,d.kind,d.header,d.error,d.from?.slice(0,8),d.to?.slice(0,8));}catch{}});});}await page.goto('/');await page.locator('#privInput').fill(key);if(saved){await page.locator('#saveMode').selectOption('password');await page.locator('#localPassword').fill('local-secret-password-123');}await page.locator('.login-submit').click();await expect(page.locator('#app')).toBeVisible();}
 async function room(page,name,offline=false){await page.locator('#newRoom').click();await page.locator('#roomName').fill(name);await page.locator('#roomPass').fill('room-secret-password');if(offline)await page.locator('#roomOffline').check();await page.locator('#roomForm button.primary').click();await expect(page.locator('#roomDialog')).not.toBeVisible();await expect(page.locator('#chat')).toBeVisible();await expect(page.locator('#send')).toBeEnabled({timeout:15000});}
 async function send(page,text){await page.locator('#text').fill(text);await page.locator('#send').click();}
@@ -13,7 +14,7 @@ test('group chat, safe Markdown, attachments, themes, translations and mobile',a
  await send(a,'Perfect. Just between us. ☕');await expect(b.locator('#messages')).toContainText('Just between us');
  for(const theme of ['wechat','qq','imessage']){await a.locator('#settings').click();await a.locator('#theme').selectOption(theme);await a.locator('#settingsDialog [data-close]').click();await a.screenshot({path:'docs/screenshots/'+theme+'.png'});}
  await send(b,'<img src=x onerror="window.pwned=1"> [unsafe](javascript:alert(1))');await expect(a.locator('#messages')).toContainText('unsafe');expect(await a.evaluate(()=>window.pwned)).toBeUndefined();expect(await a.locator('#messages img').count()).toBe(0);expect(await a.locator('#messages a[href^="javascript:"]').count()).toBe(0);
- await a.locator('#fileInput').setInputFiles({name:'private-note.txt',mimeType:'text/plain',buffer:Buffer.from('a private attachment')});await expect(b.locator('.file-card')).toContainText('private-note.txt');const downloadPromise=b.waitForEvent('download',{timeout:10000});await b.locator('.file-card').click();const download=await downloadPromise;expect(download.suggestedFilename()).toBe('private-note.txt');
+ await a.locator('#fileInput').setInputFiles({name:'private-note.txt',mimeType:'text/plain',buffer:Buffer.from('a private attachment')});await expect(b.locator('.file-card')).toContainText('private-note.txt',{timeout:15000});const downloadPromise=b.waitForEvent('download',{timeout:10000});await b.locator('.file-card').click();const download=await downloadPromise;expect(download.suggestedFilename()).toBe('private-note.txt');
  await a.locator('#settings').click();await a.locator('#language').selectOption('ja');await expect(a.locator('#settingsDialog h2')).toHaveText('あなたらしくカスタマイズ');await a.locator('#language').selectOption('zh');await expect(a.locator('#settingsDialog h2')).toHaveText('让这里更像你');await a.locator('#settingsDialog [data-close]').click();
  await a.setViewportSize({width:390,height:844});expect(await a.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await expect(a.locator('#notice')).not.toBeVisible({timeout:10000});await a.screenshot({path:'docs/screenshots/mobile.png'});
  await a.locator('#back').click();await expect(a.locator('.sidebar')).toBeVisible();expect(errors).toEqual([]);
@@ -32,6 +33,7 @@ test('authenticated DM double-ratchet handshake, safety code and encrypted alias
  await expect(b.locator('#callPanel')).not.toBeVisible();await b.waitForTimeout(1200);await b.locator('#invites button.primary').click();
  await expect.poll(()=>b.locator('#remoteVideo').evaluate(v=>v.videoWidth),{timeout:15000}).toBeGreaterThan(0);
  await expect.poll(()=>a.locator('#remoteVideo').evaluate(v=>v.videoWidth),{timeout:15000}).toBeGreaterThan(0);
+ await a.locator('#callMute').click();expect(await a.locator('#localVideo').evaluate(v=>v.srcObject.getAudioTracks()[0].enabled)).toBe(false);await a.locator('#callMute').click();await a.locator('#callCamera').click();expect(await a.locator('#localVideo').evaluate(v=>v.srcObject.getVideoTracks()[0].enabled)).toBe(false);await a.locator('#callCamera').click();await a.locator('#callReconnect').click();await expect(a.locator('#callStatus')).toHaveText('Call connected',{timeout:15000});
  await a.locator('#hangup').click();await expect(b.locator('#callPanel')).not.toBeVisible();
  expect(await a.locator('#localVideo').evaluate(v=>v.srcObject)).toBeNull();
 
@@ -51,4 +53,119 @@ test('login screenshots and legacy migration never automatically logs in plainte
 test('saved private ratchet resumes offline delivery without reusing the handshake secret',async({browser})=>{
  const ca=await context(browser),cb=await context(browser),a=await ca.newPage();let b=await cb.newPage();const A=newPrivateKey(),B=newPrivateKey();
  try{await login(a,A,true);await login(b,B,true);await a.locator('#newDM').click();await a.locator('#dmAddr').fill(accountOf(B).address);await a.locator('#dmOffline').check();await a.locator('#dmForm button.primary').click();await b.locator('#invites button.primary').click();await expect(a.locator('#send')).toBeEnabled({timeout:15000});await send(a,'Private before sleep');await expect(b.locator('#messages')).toContainText('Private before sleep');await send(b,'Ratchet confirmed');await expect(a.locator('#messages')).toContainText('Ratchet confirmed');await b.close();await send(a,'Private while away');b=await cb.newPage();await b.goto('/');await b.locator('#localPassword').fill('local-secret-password-123');await b.locator('#unlock').click();await expect(b.locator('#messages')).toContainText('Private while away',{timeout:15000});await send(b,'Private resumed');await expect(a.locator('#messages')).toContainText('Private resumed');}finally{await ca.close();await cb.close();}
+});
+
+test('optional username search, unique claims and withdrawal',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser),a=await ca.newPage(),b=await cb.newPage(),username='user_'+Date.now();
+ try{
+  await login(a,newPrivateKey());await login(b,newPrivateKey());
+  await a.locator('#settings').click();await a.locator('#publicProfile').click();await expect(a.locator('#profileVisible')).not.toBeChecked();
+  await a.locator('#profileVisible').check();await a.locator('#profileUsername').fill(username);await a.locator('#profileName').fill('Searchable Friend');await a.locator('#profileForm .primary').click();await expect(a.locator('#profileDialog')).not.toBeVisible();
+  await b.locator('#newDM').click();await b.locator('#dmAddr').fill('@'+username.toUpperCase());await b.locator('#lookupUsername').click();await expect(b.locator('#usernameResult')).toContainText('Searchable Friend');await b.locator('#usernameResult button').click();await a.locator('#settingsDialog [data-close]').click();await a.locator('#invites button.primary').click();await expect(b.locator('#send')).toBeEnabled({timeout:15000});await send(b,'Found through username');await expect(a.locator('#messages')).toContainText('Found through username');
+  await b.locator('#settings').click();await b.locator('#publicProfile').click();await b.locator('#profileVisible').check();await b.locator('#profileUsername').fill(username);await b.locator('#profileForm .primary').click();await expect(b.locator('#notice')).toHaveText('Username unavailable');await b.locator('#profileDialog [data-close]').click();await b.locator('#settingsDialog [data-close]').click();
+  await a.locator('#settings').click();await a.locator('#publicProfile').click();await a.locator('#profileVisible').uncheck();await a.locator('#profileForm .primary').click();await expect(a.locator('#profileDialog')).not.toBeVisible();
+  await b.locator('#newDM').click();await b.locator('#dmAddr').fill('@'+username);await b.locator('#lookupUsername').click();await expect(b.locator('#notice')).toHaveText('Username not found');await expect(b.locator('#usernameResult')).toBeEmpty();
+ }finally{await ca.close();await cb.close();}
+});
+
+test('encrypted history and offline outbox survive reload and deliver once',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser);let a=await ca.newPage();const b=await cb.newPage(),A=newPrivateKey();
+ try{
+  await login(a,A,true);await login(b,newPrivateKey(),true);const name='Reliable '+Date.now();await room(a,name,true);await room(b,name,true);
+  await a.locator('#historySettings').click();await a.locator('#keepHistory').check();await a.locator('#historyForm .primary').click();await expect(a.locator('#historyDialog')).not.toBeVisible();
+  await send(a,'Saved encrypted history');await expect(b.locator('#messages')).toContainText('Saved encrypted history');await expect(a.locator('#messages')).toContainText('Received by a device');
+  await ca.setOffline(true);await a.evaluate(()=>window.dispatchEvent(new Event('offline')));await expect(a.locator('#chatStatus')).toHaveText('Connecting…');await send(a,'Queued through reload');await expect(a.locator('#messages')).toContainText('Queued');
+  const snapshot=await a.evaluate(async()=>{const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('keychat-local-v1');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});return await new Promise(resolve=>{const r=db.transaction('snapshots').objectStore('snapshots').getAll();r.onsuccess=()=>{resolve(JSON.stringify(r.result));db.close();};});});expect(snapshot).not.toContain('Saved encrypted history');expect(snapshot).not.toContain('Queued through reload');expect(snapshot).not.toContain(A);
+  await a.close();await ca.setOffline(false);a=await ca.newPage();await a.goto('/');await a.locator('#localPassword').fill('local-secret-password-123');await a.locator('#unlock').click();await expect(a.locator('#messages')).toContainText('Saved encrypted history');await expect(b.locator('#messages')).toContainText('Queued through reload',{timeout:15000});await expect(b.locator('.bubble').filter({hasText:'Queued through reload'})).toHaveCount(1);
+  await a.locator('#messageSearch').fill('Saved encrypted');await expect(a.locator('#messages')).toContainText('Saved encrypted history');await expect(a.locator('#messages')).not.toContainText('Queued through reload');
+ }finally{await ca.close();await cb.close();}
+});
+
+test('AI bridge controls the real client only within explicit grants',async({browser})=>{
+ const {createBridge}=await import('../../src/ai/bridge.mjs');const bridge=await createBridge({port:0,origin:'http://127.0.0.1:8791'});
+ const ca=await context(browser),cb=await context(browser),a=await ca.newPage(),b=await cb.newPage();
+ const call=async(method,args={})=>{const r=await fetch('http://127.0.0.1:'+bridge.port+'/v1/call',{method:'POST',headers:{Authorization:'Bearer '+bridge.apiToken,'Content-Type':'application/json'},body:JSON.stringify({method,args})});return {status:r.status,...await r.json()};};
+ const connect=async()=>{await a.locator('#aiPort').fill(String(bridge.port));await a.locator('#aiPairCode').fill(bridge.browserToken);await a.locator('#aiForm .primary').click();await expect(a.locator('#aiStatus')).toHaveText('AI connected');};
+ try{
+  await login(a,newPrivateKey());await login(b,newPrivateKey());const name='Agent '+Date.now();await room(a,name);await room(b,name);await send(b,'Authorized local message');await expect(a.locator('#messages')).toContainText('Authorized local message');
+  await a.locator('#settings').click();await a.locator('#aiSettings').click();await connect();const list=await call('list_conversations'),id=list.result.conversations[0].id;expect((await call('read_messages',{conversationId:id})).result.messages.some(m=>m.text==='Authorized local message')).toBe(true);
+  const args={conversationId:id,text:'Sent by the authorized assistant',idempotencyKey:'browser_agent_123'};expect((await call('send_message',args)).status).toBe(400);expect((await call('read_messages',{conversationId:'room:unapproved'})).status).toBe(400);
+  await a.locator('#aiRevoke').click();await expect(a.locator('#aiStatus')).toHaveText('AI disconnected');await a.locator('#aiSend').check();await connect();
+  const sent=await call('send_message',args);expect(sent.status).toBe(200);await expect(b.locator('#messages')).toContainText(args.text);await expect.poll(async()=>(await call('get_message_status',{conversationId:id,messageId:sent.result.messageId})).result.status).toBe('delivered');expect((await call('send_message',args)).status).toBe(200);await expect(b.locator('.bubble').filter({hasText:args.text})).toHaveCount(1);
+  await a.locator('#aiRevoke').click();await expect.poll(async()=>(await call('get_status')).status).toBe(400);
+ }finally{await ca.close();await cb.close();await bridge.close();}
+});
+
+test('conversation privacy controls persist encrypted and suppress optional signals',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser),a=await ca.newPage(),b=await cb.newPage();
+ try{
+  await login(a,newPrivateKey(),true);await login(b,newPrivateKey(),true);const name='Privacy '+Date.now();await room(a,name,true);await room(b,name,true);
+  await a.locator('#conversationSettings').click();await a.locator('#pinConversation').check();await a.locator('#muteConversation').check();await a.locator('#shareTyping').uncheck();await a.locator('#shareReceipts').uncheck();await a.locator('#conversationSettingsForm .primary').click();await expect(a.locator('#conversationSettingsDialog')).not.toBeVisible();
+  await expect(a.locator('#convs')).toContainText('Pinned');await expect(a.locator('#convs')).toContainText('Muted');
+  await a.locator('#text').fill('Private typing');await send(b,'No device receipt');await expect(a.locator('#messages')).toContainText('No device receipt');await expect(b.locator('#messages')).toContainText('Relay accepted');await expect(b.locator('#typing')).toBeEmpty();
+  await send(a,'Still communicating');await expect(b.locator('#messages')).toContainText('Still communicating');await expect(b.locator('.message').filter({hasText:'No device receipt'})).not.toContainText('Received by a device');
+  await room(a,'Another '+Date.now());await expect(a.locator('#convs .conversation').first()).toContainText(name);
+  await send(b,'muted mention @'+await a.locator('#meAddr').textContent());await expect(a.locator('#convs .conversation').first()).toContainText('muted mention');await expect(a.locator('#notice')).not.toHaveText(/You were mentioned/);await expect(a.locator('#convs .conversation').first().locator('.badge')).toHaveCount(0);
+  await a.reload();await a.locator('#localPassword').fill('local-secret-password-123');await a.locator('#unlock').click();await expect(a.locator('#app')).toBeVisible();await a.locator('#convs .conversation').first().click();await a.locator('#conversationSettings').click();await expect(a.locator('#pinConversation')).toBeChecked();await expect(a.locator('#muteConversation')).toBeChecked();await expect(a.locator('#shareTyping')).not.toBeChecked();await expect(a.locator('#shareReceipts')).not.toBeChecked();
+  await a.locator('#shareTyping').check();await a.locator('#shareReceipts').check();await a.locator('#conversationSettingsForm .primary').click();await expect(a.locator('#conversationSettingsDialog')).not.toBeVisible();await a.locator('#text').fill('Visible typing');await expect(b.locator('#typing')).toContainText('typing');await send(b,'Device receipt enabled');await expect(b.locator('#messages')).toContainText('Received by a device');
+ }finally{await ca.close();await cb.close();}
+});
+
+test('blocked private messages stay hidden across reload and unblocking preserves the ratchet',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser),a=await ca.newPage(),b=await cb.newPage(),A=newPrivateKey(),B=newPrivateKey();
+ const privacy=async()=>{await a.locator('#settings').click();await a.locator('#privacySettings').click();};
+ try{
+  await login(a,A,true);await login(b,B,true);await b.locator('#newDM').click();await b.locator('#dmAddr').fill(accountOf(A).address);await b.locator('#dmForm button.primary').click();await a.locator('#invites button.primary').click();await expect(a.locator('#send')).toBeEnabled({timeout:15000});await send(b,'Before blocking');await expect(a.locator('#messages')).toContainText('Before blocking');
+  await privacy();await a.locator('#blockAddress').fill(accountOf(B).address);await a.locator('#blockPerson').click();await expect(a.locator('#blockedPeople')).toContainText(accountOf(B).address);await a.locator('#privacyDialog [data-close]').click();await a.locator('#settingsDialog [data-close]').click();await expect(a.locator('#send')).toBeDisabled();await expect(a.locator('#videoCall')).toBeDisabled();
+  await send(b,'Hidden while blocked');await expect(b.locator('#messages')).toContainText('Relay accepted');await expect(a.locator('#messages')).not.toContainText('Hidden while blocked');
+  await a.reload();await a.locator('#localPassword').fill('local-secret-password-123');await a.locator('#unlock').click();await expect(a.locator('#chatStatus')).toHaveText('Person blocked');await expect(a.locator('#send')).toBeDisabled();
+  await privacy();await a.locator('#blockedPeople button').click();await expect(a.locator('#blockedPeople')).toBeEmpty();await a.locator('#inviteMode').selectOption('known');await a.locator('#privacyForm .primary').click();await a.locator('#settingsDialog [data-close]').click();await expect(a.locator('#send')).toBeEnabled({timeout:15000});await send(b,'After unblocking');await expect(a.locator('#messages')).toContainText('After unblocking');await expect(a.locator('#messages')).not.toContainText('Hidden while blocked');
+  await send(a,'Reply after unblocking');await expect(b.locator('#messages')).toContainText('Reply after unblocking');
+ }finally{await ca.close();await cb.close();}
+});
+
+test('auto-lock hides private UI, revokes AI and restores encrypted history after unlock',async({browser})=>{
+ const {createBridge}=await import('../../src/ai/bridge.mjs');const bridge=await createBridge({port:0,origin:'http://127.0.0.1:8791'});const c=await context(browser),a=await c.newPage();
+ const call=async()=>fetch('http://127.0.0.1:'+bridge.port+'/v1/call',{method:'POST',headers:{Authorization:'Bearer '+bridge.apiToken,'Content-Type':'application/json'},body:JSON.stringify({method:'get_status',args:{}})});
+ try{
+  await login(a,newPrivateKey(),true);await room(a,'Idle '+Date.now(),true);await a.locator('#historySettings').click();await a.locator('#keepHistory').check();await a.locator('#historyForm .primary').click();await expect(a.locator('#historyDialog')).not.toBeVisible();await send(a,'History survives locking');
+  await a.locator('#settings').click();await a.locator('#aiSettings').click();await a.locator('#aiPort').fill(String(bridge.port));await a.locator('#aiPairCode').fill(bridge.browserToken);await a.locator('#aiForm .primary').click();await expect(a.locator('#aiStatus')).toHaveText('AI connected');expect((await call()).status).toBe(200);await a.locator('#aiDialog [data-close]').click();
+  await a.locator('#autoLockMinutes').selectOption('1');await a.locator('#backupKey').click();await expect(a.locator('#privateBackup')).not.toBeEmpty();
+  await a.clock.install();await a.clock.fastForward(61000);await expect(a.locator('#login')).toBeVisible();await expect(a.locator('#app')).not.toBeVisible();await expect(a.locator('#backupDialog')).not.toBeVisible();await expect(a.locator('#privateBackup')).toBeEmpty();await expect(a.locator('#messages')).toBeEmpty();await expect.poll(async()=>(await call()).status).toBe(400);
+  await a.locator('#localPassword').fill('local-secret-password-123');await a.locator('#unlock').click();await expect(a.locator('#messages')).toContainText('History survives locking');await a.locator('#settings').click();await expect(a.locator('#autoLockMinutes')).toHaveValue('1');
+ }finally{await c.close();await bridge.close();}
+});
+
+test('archived conversations receive messages and restore history, drafts and preferences',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser);let a=await ca.newPage();const b=await cb.newPage(),name='Archive '+Date.now();
+ try{
+  await login(a,newPrivateKey(),true);await login(b,newPrivateKey(),true);await room(a,name,true);await room(b,name,true);
+  await a.locator('#historySettings').click();await a.locator('#keepHistory').check();await a.locator('#historyForm .primary').click();await expect(a.locator('#historyDialog')).not.toBeVisible();await send(b,'Before archiving');await expect(a.locator('#messages')).toContainText('Before archiving');await a.locator('#text').fill('Saved archive draft');
+  await a.locator('#conversationSettings').click();await a.locator('#pinConversation').check();await a.locator('#archiveConversation').check();await a.locator('#conversationSettingsForm .primary').click();await expect(a.locator('#conversationSettingsDialog')).not.toBeVisible();await expect(a.locator('#convs .conversation')).toHaveCount(0);await expect(a.locator('#archiveCount')).toHaveText('1');
+  await send(b,'Received in archive');await expect(a.locator('#archiveUnread')).toHaveText('1');await expect(a.locator('#archiveUnread')).toBeVisible();await expect(a.locator('#convs .conversation')).toHaveCount(0);
+  await a.close();a=await ca.newPage();await a.goto('/');await a.locator('#localPassword').fill('local-secret-password-123');await a.locator('#unlock').click();await expect(a.locator('#app')).toBeVisible();await expect(a.locator('#archiveCount')).toHaveText('1');await expect(a.locator('#convs .conversation')).toHaveCount(0);
+  await a.locator('#archivedConversations').click();await expect(a.locator('#convs')).toContainText(name);await expect(a.locator('#messages')).toContainText('Before archiving');await expect(a.locator('#messages')).toContainText('Received in archive');await expect(a.locator('#text')).toHaveValue('Saved archive draft');await expect(a.locator('#convs')).toContainText('Pinned');
+  await a.locator('#conversationSettings').click();await expect(a.locator('#archiveConversation')).toBeChecked();await a.locator('#archiveConversation').uncheck();await a.locator('#conversationSettingsForm .primary').click();await expect(a.locator('#conversationSettingsDialog')).not.toBeVisible();await expect(a.locator('#archiveCount')).toHaveText('0');await a.locator('#activeConversations').click();await expect(a.locator('#convs')).toContainText(name);await a.locator('#send').click();await expect(b.locator('#messages')).toContainText('Saved archive draft');
+ }finally{await ca.close();await cb.close();}
+});
+
+test('encrypted raster previews reject disguised SVG and clear on automatic lock',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser),a=await ca.newPage(),b=await cb.newPage();
+ try{
+  await login(a,newPrivateKey(),true);await login(b,newPrivateKey(),true);const name='Pictures '+Date.now();await room(a,name,true);await room(b,name,true);
+  const png=await a.evaluate(()=>{const canvas=document.createElement('canvas');canvas.width=2;canvas.height=2;const ctx=canvas.getContext('2d');ctx.fillStyle='green';ctx.fillRect(0,0,2,2);return canvas.toDataURL('image/png').split(',')[1];});
+  await a.locator('#fileInput').setInputFiles({name:'photo.png',mimeType:'image/png',buffer:Buffer.from(png,'base64')});const photo=b.locator('.message').filter({hasText:'photo.png'});await expect(photo).toBeVisible();await photo.getByRole('button',{name:'Preview image'}).click();await expect(b.locator('#imagePreviewDialog')).toBeVisible();await expect.poll(()=>b.locator('#previewImage').evaluate(i=>i.naturalWidth)).toBe(2);await b.locator('#imagePreviewDialog [data-close]').click();await expect(b.locator('#previewImage')).not.toHaveAttribute('src');
+  await a.locator('#fileInput').setInputFiles({name:'disguised.png',mimeType:'image/png',buffer:Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="window.pwned=1"></svg>')});const fake=b.locator('.message').filter({hasText:'disguised.png'});await expect(fake).toBeVisible();await fake.getByRole('button',{name:'Preview image'}).click();await expect(b.locator('#notice')).toHaveText('Image preview supports static PNG and JPEG only');await expect(b.locator('#imagePreviewDialog')).not.toBeVisible();expect(await b.evaluate(()=>window.pwned)).toBeUndefined();
+  await b.locator('#settings').click();await b.locator('#autoLockMinutes').selectOption('1');await b.locator('#settingsDialog [data-close]').click();await photo.getByRole('button',{name:'Preview image'}).click();await expect(b.locator('#imagePreviewDialog')).toBeVisible();await b.clock.install();await b.clock.fastForward(61000);await expect(b.locator('#login')).toBeVisible();await expect(b.locator('#imagePreviewDialog')).not.toBeVisible();await expect(b.locator('#previewImage')).not.toHaveAttribute('src');
+ }finally{await ca.close();await cb.close();}
+});
+
+test('cancelling an encrypted upload never creates an attachment message',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser),a=await ca.newPage(),b=await cb.newPage();let release;const gate=new Promise(r=>release=r);let started;const observed=new Promise(r=>started=r);
+ try{
+  await login(a,newPrivateKey());await login(b,newPrivateKey());const name='Cancel '+Date.now();await room(a,name);await room(b,name);
+  await a.route('**/api/v2/file/*',async route=>{if(route.request().method()!=='PUT')return route.continue();expect(route.request().postDataBuffer().includes(Buffer.from('PRIVATE_UPLOAD_CONTENT'))).toBe(false);started();await gate;await route.abort().catch(()=>{});});
+  await a.locator('#fileInput').setInputFiles({name:'cancelled.txt',mimeType:'text/plain',buffer:Buffer.from('PRIVATE_UPLOAD_CONTENT')});await observed;await expect(a.locator('#transferPanel')).toBeVisible();await expect(a.locator('#transferLabel')).toContainText('Uploading encrypted attachment');await a.locator('#cancelTransfer').click();release();await expect(a.locator('#transferPanel')).not.toBeVisible();await expect(a.locator('#notice')).toHaveText('Cancelled');
+  await send(a,'After cancelled upload');await expect(b.locator('#messages')).toContainText('After cancelled upload');await expect(b.locator('.file-card')).toHaveCount(0);await expect(a.locator('.file-card')).toHaveCount(0);
+ }finally{release();await ca.close();await cb.close();}
 });

@@ -12,3 +12,5 @@ playwright-report/
 *.local.json
 
 public/app.js
+
+wrangler.staging.json
