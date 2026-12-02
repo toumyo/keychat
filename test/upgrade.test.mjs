@@ -148,3 +148,25 @@ test('attachment download authenticates before preview and bounds streamed ciphe
   const controller=new AbortController();controller.abort();await assert.rejects(readAttachment(m,{signal:controller.signal}),{name:'AbortError'});
  }finally{globalThis.fetch=original;}
 });
+
+test('call capture restores camera and stops late permission results after disposal',async()=>{
+ const {CallMedia}=await import('../src/client/call-media.js');
+ const previousNavigator=Object.getOwnPropertyDescriptor(globalThis,'navigator'),previousStream=globalThis.MediaStream;
+ class Track{constructor(kind){this.kind=kind;this.enabled=true;this.readyState='live';}stop(){this.readyState='ended';}}
+ class Stream{constructor(tracks){this.tracks=tracks;}getTracks(){return this.tracks;}getVideoTracks(){return this.tracks.filter(t=>t.kind==='video');}getAudioTracks(){return this.tracks.filter(t=>t.kind==='audio');}removeTrack(t){this.tracks=this.tracks.filter(x=>x!==t);}addTrack(t){this.tracks.push(t);}}
+ let getDisplayMedia,getUserMedia;globalThis.MediaStream=Stream;Object.defineProperty(globalThis,'navigator',{configurable:true,value:{mediaDevices:{getDisplayMedia:(...args)=>getDisplayMedia(...args),getUserMedia:(...args)=>getUserMedia(...args)}}});
+ const setup=()=>{const camera=new Track('video'),mic=new Track('audio'),stream=new Stream([camera,mic]),senders=stream.getTracks().map(track=>({track,async replaceTrack(t){this.track=t;}})),media=new CallMedia({getSenders:()=>senders},stream);return {camera,mic,media,senders};};
+ try{
+  const {media,camera,mic,senders}=setup(),screen=new Track('video');getDisplayMedia=async options=>{assert.equal(options.audio,false);return new Stream([screen]);};
+  await media.share();assert.equal(senders[0].track,screen);assert.equal(camera.enabled,false);assert.equal(mic.enabled,true);await media.stopSharing();assert.equal(senders[0].track,camera);assert.equal(screen.readyState,'ended');assert.equal(camera.enabled,true);
+  const replacement=new Track('audio');mic.enabled=false;getUserMedia=async()=>new Stream([replacement]);await media.select('audio','device');assert.equal(mic.readyState,'ended');assert.equal(replacement.enabled,false);
+  let resolve;getDisplayMedia=()=>new Promise(r=>{resolve=r;});const pending=media.share();media.close();const late=new Track('video');resolve(new Stream([late]));await pending;assert.equal(late.readyState,'ended');assert.equal(media.display,null);
+  const next=setup();getUserMedia=()=>new Promise(r=>{resolve=r;});const selecting=next.media.select('video','late-device');next.media.close();const lateCamera=new Track('video');resolve(new Stream([lateCamera]));await selecting;assert.equal(lateCamera.readyState,'ended');assert.equal(next.senders[0].track,next.camera);
+  const denied=setup();getDisplayMedia=async()=>{throw new DOMException('Denied','NotAllowedError');};await assert.rejects(denied.media.share(),{name:'NotAllowedError'});assert.equal(denied.camera.readyState,'live');assert.equal(denied.media.pending.size,0);denied.media.close();
+ }finally{globalThis.MediaStream=previousStream;if(previousNavigator)Object.defineProperty(globalThis,'navigator',previousNavigator);else delete globalThis.navigator;}
+});
+
+test('call quality summary selects the active route and excludes candidate metadata',async()=>{
+ const {callQuality}=await import('../src/client/call-quality.js');const result=callQuality(new Map([['t',{type:'transport',selectedCandidatePairId:'p'}],['p',{type:'candidate-pair',currentRoundTripTime:0.025,localCandidateId:'l',remoteCandidateId:'r'}],['l',{candidateType:'relay',address:'private-ip'}],['r',{candidateType:'host',address:'peer-ip'}],['in',{type:'inbound-rtp',packetsReceived:90,packetsLost:10,jitter:0.002}]]));
+ assert.deepEqual(result,{rttMs:25,jitterMs:2,lossPercent:10,route:'relay'});assert.equal(callQuality(new Map()).route,'unknown');assert.ok(!JSON.stringify(result).includes('ip'));
+});

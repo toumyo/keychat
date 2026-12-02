@@ -34,7 +34,17 @@ test('authenticated DM double-ratchet handshake, safety code and encrypted alias
  await expect.poll(()=>b.locator('#remoteVideo').evaluate(v=>v.videoWidth),{timeout:15000}).toBeGreaterThan(0);
  await expect.poll(()=>a.locator('#remoteVideo').evaluate(v=>v.videoWidth),{timeout:15000}).toBeGreaterThan(0);
  await a.locator('#callMute').click();expect(await a.locator('#localVideo').evaluate(v=>v.srcObject.getAudioTracks()[0].enabled)).toBe(false);await a.locator('#callMute').click();await a.locator('#callCamera').click();expect(await a.locator('#localVideo').evaluate(v=>v.srcObject.getVideoTracks()[0].enabled)).toBe(false);await a.locator('#callCamera').click();await a.locator('#callReconnect').click();await expect(a.locator('#callStatus')).toHaveText('Call connected',{timeout:15000});
+ // Synthetic capture verifies WebRTC replacement; native OS picker still needs real-device acceptance.
+ await a.evaluate(()=>{navigator.mediaDevices.getDisplayMedia=async()=>{const canvas=document.createElement('canvas');canvas.width=320;canvas.height=180;const ctx=canvas.getContext('2d');ctx.fillStyle='#ff0000';ctx.fillRect(0,0,320,180);window.testScreen=canvas.captureStream(15);window.testScreenCanvas=canvas;return window.testScreen;};});
+ await a.locator('#callShare').click();await expect(a.locator('#callShare')).toHaveText('Stop sharing');await expect(a.locator('#screenShareHint')).toBeVisible();
+ await expect.poll(()=>b.locator('#remoteVideo').evaluate(v=>v.videoWidth),{timeout:15000}).toBe(320);
+ await a.evaluate(()=>{const track=window.testScreen.getVideoTracks()[0];track.stop();track.dispatchEvent(new Event('ended'));});
+ await expect(a.locator('#callShare')).toHaveText('Share screen');await expect(a.locator('#screenShareHint')).toBeHidden();
+ await expect.poll(()=>b.locator('#remoteVideo').evaluate(v=>v.videoWidth),{timeout:15000}).toBeGreaterThan(320);
+ await a.locator('#callDevices').click();await expect(a.locator('#callDeviceOptions')).toBeVisible();
+ await a.locator('#callShare').click();await expect(a.locator('#callShare')).toHaveText('Stop sharing');
  await a.locator('#hangup').click();await expect(b.locator('#callPanel')).not.toBeVisible();
+ expect(await a.evaluate(()=>window.testScreen.getTracks().every(t=>t.readyState==='ended'))).toBe(true);
  expect(await a.locator('#localVideo').evaluate(v=>v.srcObject)).toBeNull();
 
  }finally{await ca.close();await cb.close();}

@@ -1,3 +1,4 @@
+import { callQuality } from './call-quality.js';
 import {IdleLock,LOCK_MINUTES} from './idle-lock.js';
 import {defaultInvitePolicy,normalizeInvitePolicy,permitsInvite} from '../shared/invite-policy.js';
 import { ChatAgentSDK } from './ai-sdk.js';
@@ -409,11 +410,27 @@ function draw() {
   }
 }
 function renderVault() { const v = vaultInfo(); $('#unlock').hidden = !v; $('#forget').hidden = !v; $('#unlock').textContent = v?.mode === 'passkey' ? t('Unlock with Passkey') : t('Unlock saved identity'); $('#migrate').hidden = !legacyKey(); }
-const calls = new Calls({ show:(local,remote)=>{ $('#callPanel').hidden = false; $('#localVideo').srcObject = local; if (remote) { $('#remoteVideo').srcObject = remote; $('#remoteVideo').play().catch(()=>{}); } }, status:message=>{$('#callStatus').textContent=t(message);$('#callRelay').textContent=S.config.turn?'':t('Relay unavailable; some networks may not connect');}, end:reason=>{if(reason)toast(t(reason));for(const box of document.querySelectorAll('.call-invite'))box.remove(); $('#callPanel').hidden = true; $('#localVideo').srcObject = null; $('#remoteVideo').srcObject = null; }, ask:(conv,msg,accept)=>{
+function callMediaChanged(state){
+ $('#callShare').textContent=t(state.sharing?'Stop sharing':'Share screen');$('#callShare').disabled=state.busy||!calls.stream?.getVideoTracks().length||!navigator.mediaDevices?.getDisplayMedia;
+ $('#callShare').setAttribute('aria-pressed',String(state.sharing));$('#screenShareHint').hidden=!state.sharing;
+ $('#callCamera').disabled=state.sharing||state.busy||!calls.stream?.getVideoTracks().length;
+ $('#callMicInput').disabled=state.busy||state.sharing;$('#callCameraInput').disabled=state.busy||state.sharing||!calls.stream?.getVideoTracks().length;
+}
+async function chooseCallDevices(){
+ const media=calls.media;if(!media)return;const devices=await navigator.mediaDevices.enumerateDevices();if(calls.media!==media)return;
+ for(const [kind,id] of [['audioinput','callMicInput'],['videoinput','callCameraInput'],['audiooutput','callSpeakerOutput']]){
+  const select=$('#'+id);select.replaceChildren();for(const device of devices.filter(d=>d.kind===kind)){const option=document.createElement('option');option.value=device.deviceId;option.textContent=device.label||t(kind==='audioinput'?'Microphone':'Camera');select.append(option);}
+  const track=media.stream.getTracks().find(t=>t.kind===(kind==='audioinput'?'audio':'video'));select.value=track?.getSettings().deviceId||'';
+ }
+ $('#callSpeakerOutput').disabled=typeof $('#remoteVideo').setSinkId!=='function';$('#callDeviceOptions').hidden=false;media.notify();
+}
+const calls = new Calls({ mediaChanged:callMediaChanged, show:(local,remote)=>{ $('#callPanel').hidden = false; $('#localVideo').srcObject = local; if (remote) { $('#remoteVideo').srcObject = remote; $('#remoteVideo').play().catch(()=>{}); } }, status:message=>{$('#callStatus').textContent=t(message);$('#callRelay').textContent=S.config.turn?'':t('Relay unavailable; some networks may not connect');}, end:reason=>{if(reason)toast(t(reason));for(const box of document.querySelectorAll('.call-invite'))box.remove(); $('#callPanel').hidden = true;$('#callDeviceOptions').hidden=true;$('#callQuality').textContent='';$('#screenShareHint').hidden=true;$('#callMute').textContent=t('Mute microphone'); $('#localVideo').srcObject = null; $('#remoteVideo').srcObject = null; }, ask:(conv,msg,accept)=>{
   if(S.privacy.blocked.includes(conv.peer)){accept(false).catch(()=>{});return;}
   const box = el('div','invite call-invite'); box.append(el('span','',nameOf(conv.peer)+' · '+t(msg.video ? 'Incoming video call' : 'Incoming voice call')));
   const yes = el('button','primary',t('Accept')),no = el('button','quiet',t('Decline')); yes.onclick = ()=>{ box.remove(); accept(true); }; no.onclick = ()=>{ box.remove(); accept(false); }; box.append(yes,no); $('#invites').append(box); setTimeout(()=>box.remove(),60000);
 } });
+let readingCallQuality=false;
+setInterval(async()=>{const pc=calls.pc;if(!pc||readingCallQuality)return;readingCallQuality=true;try{const quality=callQuality(await pc.getStats());if(calls.pc!==pc)return;$('#callQuality').textContent=[t(quality.route==='relay'?'Relay connection':quality.route==='direct'?'Direct connection':'Connection details pending'),quality.rttMs===null?'':t('Round trip')+': '+quality.rttMs+' ms',quality.lossPercent===null?'':t('Packet loss')+': '+quality.lossPercent+'%',t('Jitter')+': '+quality.jitterMs+' ms'].filter(Boolean).join(' · ');}catch{}finally{readingCallQuality=false;}},2000);
 const agentSDK=new ChatAgentSDK({account:()=>S.locking?null:S.me?.address,conversations:()=>S.convs,persist,changed:c=>{if(S.active===c.id)$('#text').value=c.draft;render();}});
 const aiConnection=new AgentConnection(agentSDK,connected=>{$('#aiStatus').textContent=t(connected?'AI connected':'AI disconnected');});
 setInterval(()=>{if(agentSDK.grant&&!agentSDK.status().authorized)aiConnection.disconnect();},1000);
@@ -486,6 +503,10 @@ function bind() {
   $('#resolveName').onclick = run(async()=>{ const c = S.convs.get(S.active); const name = await lookupENS(c.peer); if (!name) throw new Error(t('No verified ENS name on Ethereum mainnet')); S.ens.set(c.peer,name); render(); });
   $('#inviteAgain').onclick = run(()=>invite(S.convs.get(S.active)));
   $('#callMute').onclick=()=>{$('#callMute').textContent=t(calls.toggle('audio')?'Mute microphone':'Unmute microphone');};$('#callCamera').onclick=()=>calls.toggle('video');$('#callReconnect').onclick=run(()=>calls.restart());
+  $('#callShare').onclick=run(async()=>{const media=calls.media;if(!media)return;try{if(media.display)await media.stopSharing();else await media.share();}catch(error){if(error.name==='NotAllowedError'||error.name==='AbortError')return;throw error;}});
+  $('#callDevices').onclick=run(chooseCallDevices);
+  $('#callSpeakerOutput').onchange=run(e=>$('#remoteVideo').setSinkId(e.target.value));
+  $('#callMicInput').onchange=run(e=>calls.media?.select('audio',e.target.value));$('#callCameraInput').onchange=run(e=>calls.media?.select('video',e.target.value));
   $('#audioCall').onclick = run(()=>calls.start(S.convs.get(S.active),false)); $('#videoCall').onclick = run(()=>calls.start(S.convs.get(S.active),true)); $('#hangup').onclick = run(()=>calls.hangup());
   $('#notifications').onclick = run(async()=>{
     if (!S.config.pushKey || !('PushManager' in window)) throw new Error(t('Push notifications are unavailable'));
