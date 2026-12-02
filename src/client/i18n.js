@@ -1,4 +1,16 @@
 const messages = {
+"Edit or retract":{"zh": "编辑或撤回", "ja": "編集または取り消し"},
+"Message retracted":{"zh": "消息已撤回", "ja": "メッセージは取り消されました"},
+"Edited":{"zh": "已编辑", "ja": "編集済み"},
+"Save edit":{"zh": "保存编辑", "ja": "編集を保存"},
+"Retract message":{"zh": "撤回消息", "ja": "メッセージを取り消す"},
+"Changes affect updated clients only. Retraction cannot erase screenshots, exports or copies already saved by others.":{"zh": "仅更新后的客户端会应用这些更改。撤回无法删除截图、导出或对方已保存的副本。", "ja": "更新済みクライアントだけに反映されます。スクリーンショット、書き出し、保存済みのコピーは削除できません。"},
+
+"Older messages":{"zh": "更早的消息", "ja": "以前のメッセージ"},
+"Newer messages":{"zh": "较新的消息", "ja": "新しいメッセージ"},
+"Latest messages":{"zh": "最新消息", "ja": "最新メッセージ"},
+"Requires a saved vault. Independent of server offline delivery. Up to 2,000 messages per conversation, displayed in pages of 100.":{"zh": "需要保存本地密钥库，与服务器离线投递独立。每个会话最多 2,000 条消息，每页显示 100 条。", "ja": "保存済み保管庫が必要です。サーバーのオフライン配信とは別です。会話ごとに最大2,000件、100件ずつ表示します。"},
+
 "Address book":{"zh": "通讯录", "ja": "連絡先"},
 "Contacts are local and separate from chats. A saved vault keeps them encrypted. Removing a contact does not block invitations or delete messages.":{"zh": "联系人仅保存在本机，与聊天会话独立。保存密钥库后会加密持久保存。移除联系人不会屏蔽邀请或删除消息。", "ja": "連絡先は端末内でチャットと別に保存します。保管庫があれば暗号化して保持します。削除しても招待はブロックせず、メッセージも消しません。"},
 "My invitation QR":{"zh": "我的邀请二维码", "ja": "自分の招待QR"},

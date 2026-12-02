@@ -216,3 +216,12 @@ test('address book is encrypted independently and invitation QR only prefills an
  await a.reload();await a.locator('#localPassword').fill('local-secret-password-123');await a.locator('#unlock').click();await expect(a.locator('#app')).toBeVisible();await a.locator('#settings').click();await a.locator('#contacts').click();await expect(a.locator('#contactList')).toContainText('LOCAL_CONTACT_SECRET');await a.getByRole('button',{name:'Remove contact',exact:true}).click();await expect(a.locator('#contactList')).toBeEmpty();
  }finally{await ca.close();await cb.close();}
 });
+
+test('only authors can edit or retract messages and changed history persists',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser),a=await ca.newPage(),b=await cb.newPage();
+ try{await login(a,newPrivateKey(),true);await login(b,newPrivateKey(),true);const name='Edits '+Date.now();await room(a,name,true);await room(b,name,true);for(const page of [a,b]){await page.locator('#historySettings').click();await page.locator('#keepHistory').check();await page.locator('#historyForm .primary').click();await expect(page.locator('#historyDialog')).toBeHidden();}
+ await send(a,'ORIGINAL_EDIT_MESSAGE');await expect(b.locator('#messages')).toContainText('ORIGINAL_EDIT_MESSAGE');await expect(b.getByRole('button',{name:'Edit or retract',exact:true})).toHaveCount(0);await a.getByRole('button',{name:'Edit or retract',exact:true}).click();await a.locator('#editMessageText').fill('UPDATED_EDIT_MESSAGE');await a.locator('#saveMessageEdit').click();await expect(a.locator('#editMessageDialog')).toBeHidden();await expect(b.locator('#messages')).toContainText('UPDATED_EDIT_MESSAGE');await expect(b.locator('#messages')).not.toContainText('ORIGINAL_EDIT_MESSAGE');
+ await b.reload();await b.locator('#localPassword').fill('local-secret-password-123');await b.locator('#unlock').click();await expect(b.locator('#messages')).toContainText('UPDATED_EDIT_MESSAGE');await a.getByRole('button',{name:'Edit or retract',exact:true}).click();await a.locator('#retractMessage').click();await expect(b.locator('#messages')).toContainText('Message retracted');await expect(b.locator('#messages')).not.toContainText('UPDATED_EDIT_MESSAGE');await expect(a.getByRole('button',{name:'Edit or retract',exact:true})).toHaveCount(0);
+ await b.reload();await b.locator('#localPassword').fill('local-secret-password-123');await b.locator('#unlock').click();await expect(b.locator('#messages')).toContainText('Message retracted');
+ }finally{await ca.close();await cb.close();}
+});
