@@ -1,27 +1,23 @@
-// 服务器与浏览器共用的协议：要签名的文字格式与限制
-// 签名文字里写明用途、网域与频道，避免签名被拿到别处重放。
-
-export const LIMITS = {
-  maxFrame: 24000,      // 单一 WebSocket 讯框最大字元
-  maxCipher: 20000,     // 密文（base64）最大字元
-  maxPlain: 4000,       // 明文最大字元（浏览器端检查）
-  maxSockets: 200,      // 每个频道最多连线数
-  maxSkewMs: 5 * 60 * 1000,
-  burst: 8,
-  perSecond: 1
-};
-
-/** 登录：对服务器给的一次性随机数签名 */
-export function loginMessage(host, channel, nonce) {
-  return `KeyChat 登录 / Sign in\n网站: ${host}\n频道: ${channel}\n随机数: ${nonce}\n\n此签名只用于登录，不会转移任何资产。`;
+export const VERSION = 2;
+export const LIMITS = Object.freeze({ maxFrame: 65536, maxCipher: 48000, maxPlain: 12000, maxSockets: 32, maxSkewMs: 120000, burst: 64, perSecond: 5, ttl: 86400000, maxHistory: 500, maxSkip: 200, maxFile: 10 * 1024 * 1024 });
+export function canonical(v) {
+  if (v === null || typeof v !== 'object') return JSON.stringify(v);
+  if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
+  return '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + canonical(v[k])).join(',') + '}';
 }
-
-/** 每一则消息：签的是密文，服务器与接收者都能验证发送者 */
-export function msgMessage(roomId, ts, iv, ct) {
-  return `KeyChat 消息\n${roomId}\n${ts}\n${iv}\n${ct}`;
-}
-
-/** 私聊邀请 */
-export function inviteMessage(from, to, ts) {
-  return `KeyChat 私聊邀请\n从: ${from}\n到: ${to}\n时间: ${ts}`;
+export const signedText = (purpose, host, channel, value) => `KeyChat v2 / ${purpose}\n${host}\n${channel}\n${canonical(value)}`;
+export const loginMessage = (host, channel, nonce, hello) => signedText('login', host, channel, { nonce, hello });
+export const helloMessage = (host, channel, hello) => signedText('session', host, channel, hello);
+export const packetMessage = (host, room, packet) => { const { sig, ...body } = packet; return signedText('packet', host, room, body); };
+export const inviteMessage = (host, body) => signedText('invite', host, body.to, body);
+export const fresh = (ts, now = Date.now()) => Number.isSafeInteger(ts) && Math.abs(now - ts) <= LIMITS.maxSkewMs;
+export const idOK = s => typeof s === 'string' && /^[0-9a-f]{64}$/.test(s);
+export const sidOK = s => typeof s === 'string' && /^[0-9a-f]{32}$/.test(s);
+export function validPacket(d) {
+  return d?.v === VERSION && d.t === 'packet' && sidOK(d.id) && sidOK(d.sid) &&
+    ['key', 'group', 'dm', 'control'].includes(d.kind) && typeof d.from === 'string' &&
+    (d.to === null || typeof d.to === 'string') && typeof d.sig === 'string' && d.sig.length === 132 &&
+    d.header && typeof d.header === 'object' && !Array.isArray(d.header) &&
+    typeof d.iv === 'string' && /^[A-Za-z0-9+/]{16}$/.test(d.iv) &&
+    typeof d.ct === 'string' && d.ct.length <= LIMITS.maxCipher && /^[A-Za-z0-9+/]+={0,2}$/.test(d.ct);
 }

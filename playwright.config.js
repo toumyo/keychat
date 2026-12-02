@@ -1,0 +1,2 @@
+import { defineConfig } from '@playwright/test';
+export default defineConfig({testDir:'test/browser',timeout:60000,fullyParallel:false,workers:1,retries:0,reporter:'list',use:{baseURL:'http://127.0.0.1:8791',channel:process.env.PLAYWRIGHT_CHANNEL || 'chromium',headless:true,launchOptions:{args:['--use-fake-device-for-media-stream','--use-fake-ui-for-media-stream']},viewport:{width:1440,height:960},trace:'retain-on-failure',screenshot:'only-on-failure'},webServer:{command:'npm run build && node test/server.mjs',port:8791,reuseExistingServer:false,timeout:60000}});

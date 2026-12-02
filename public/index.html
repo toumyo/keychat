@@ -1,99 +1,40 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="wechat">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ws: wss:; base-uri 'none'; form-action 'none'">
-  <meta name="referrer" content="no-referrer">
-  <title>KeyChat · 私钥聊天</title>
-  <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="style.css">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer"><meta name="theme-color" content="#edf3ef">
+<title>KeyChat</title><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <!-- 登录 -->
-  <main id="login" class="login" hidden>
-    <form id="loginForm" class="card" autocomplete="off">
-      <h1>KeyChat</h1>
-      <p class="sub">用以太坊风格的私钥登录。私钥只在你的浏览器里签名，绝不会送到服务器。</p>
-      <label for="privInput">私钥（0x 开头的 64 位十六进制）</label>
-      <div class="keyrow">
-        <input id="privInput" type="password" spellcheck="false" placeholder="0x…" required>
-        <button type="button" id="showKey" class="btn ghost small">显示</button>
-      </div>
-      <button type="button" id="genBtn" class="btn ghost">生成新私钥</button>
-      <div id="genNote" class="warn" hidden>
-        新地址：<code id="genAddr"></code><br>
-        请先把上面的私钥抄下来保存。没有任何人能帮你找回，弄丢了这个身份就没了。
-        <br><b>不要使用存有资产的钱包私钥。</b>
-      </div>
-      <label class="check"><input id="remember" type="checkbox"> 在这台设备记住私钥（公用电脑请勿勾选）</label>
-      <button class="btn" type="submit">登录</button>
-      <p id="loginErr" class="err" role="alert"></p>
-      <ul class="facts">
-        <li>服务器不保存任何聊天内容，只即时转发给在线的人。</li>
-        <li>消息在浏览器端加密（AES-256-GCM），服务器只看得到密文。</li>
-        <li>每则消息都带私钥签名，别人无法冒充你。</li>
-      </ul>
-    </form>
-  </main>
-
-  <!-- 主画面 -->
-  <div id="app" class="app" hidden>
-    <aside class="side">
-      <div class="me">
-        <img id="meIcon" alt="">
-        <div class="meinfo">
-          <code id="meAddr"></code>
-          <div class="mebtns">
-            <button id="copyAddr" class="link">复制地址</button>
-            <button id="backupKey" class="link">备份私钥</button>
-            <button id="logout" class="link">登出</button>
-          </div>
-          <code id="keyBox" class="keybox" hidden></code>
-        </div>
-      </div>
-      <div id="invites"></div>
-      <form id="roomForm" class="mini">
-        <h2>加入群聊房间</h2>
-        <input id="roomName" placeholder="房间名" maxlength="64" required>
-        <input id="roomPass" type="password" placeholder="密码（可留空，留空就是公开房间）" autocomplete="off">
-        <button class="btn small">进入</button>
-      </form>
-      <form id="dmForm" class="mini">
-        <h2>一对一私聊</h2>
-        <input id="dmAddr" placeholder="对方地址 0x…" spellcheck="false" required>
-        <button class="btn small">开始</button>
-      </form>
-      <h2 class="listh">会话</h2>
-      <nav id="convs" class="convs"></nav>
-    </aside>
-
-    <section class="main">
-      <div id="empty" class="empty">
-        <p>加入一个房间，或输入地址开始私聊。</p>
-        <p class="sub">服务器不保存消息：只有同时在线的人收得到，关掉分页就消失。</p>
-      </div>
-      <div id="chat" class="chat" hidden>
-        <header class="chathead">
-          <button id="back" class="btn ghost small backbtn" aria-label="返回">‹</button>
-          <div class="ttl">
-            <code id="chatTitle"></code>
-            <span id="chatStatus" class="status"></span>
-          </div>
-          <button id="toggleMembers" class="btn ghost small">成员</button>
-          <button id="leave" class="btn ghost small">离开</button>
-        </header>
-        <div class="chatbody">
-          <div id="msgs" class="msgs" aria-live="polite"></div>
-          <aside id="members" class="members"></aside>
-        </div>
-        <form id="sendForm" class="sendbar">
-          <textarea id="text" rows="1" maxlength="4000" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
-          <button id="send" class="btn">发送</button>
-        </form>
-      </div>
-    </section>
-  </div>
-  <script type="module" src="app.js"></script>
-</body>
-</html>
+<div id="notice" class="toast" role="status" hidden></div>
+<main id="login" class="login-screen" hidden>
+  <section class="login-story"><a class="brand" href="/"><span class="brand-mark">k<span>•</span></span>KeyChat <small>02</small></a><div class="story-copy"><p class="eyebrow" data-i18n="A little closer. A lot more private."></p><h1 data-i18n="Good conversations deserve a private place."></h1><p data-i18n="Your identity. Your keys. Your people."></p></div><div class="sample-chat" aria-hidden="true"><div class="sample-avatar">K</div><div class="sample-bubble" data-i18n="Just between us."></div><div class="sample-bubble reply">もちろん。 ✨</div><span class="sample-caption">◇ END-TO-END ENCRYPTED</span></div><footer><span>© KeyChat</span><span data-i18n="Built for conversations, not data collection."></span></footer></section>
+  <section class="login-panel"><form id="loginForm" class="login-card" autocomplete="off"><p class="eyebrow" data-i18n="YOUR PRIVATE SPACE"></p><h2 data-i18n="Make yourself at home."></h2><p class="muted" data-i18n="Sign in with a dedicated chat key. It never leaves this device."></p>
+  <label for="privInput" data-i18n="Chat private key"></label><div class="input-action"><input id="privInput" type="password" placeholder="0x…" spellcheck="false" required autocomplete="off"><button id="showKey" type="button" class="quiet" data-i18n="Show"></button></div>
+  <div class="login-options"><button id="genBtn" type="button" class="text-button" data-i18n="Create a new identity"></button><button id="wallet" type="button" class="text-button" data-i18n="Use MetaMask"></button></div>
+  <label for="saveMode" data-i18n="Protect this identity"></label><select id="saveMode"><option value="memory" data-i18n="This session only"></option><option value="password" data-i18n="Encrypt with a local password"></option><option value="passkey" data-i18n="Encrypt with Passkey / biometrics"></option></select>
+  <label for="localPassword" data-i18n="Local password · 12+ characters"></label><input id="localPassword" type="password" autocomplete="current-password" data-i18n-placeholder="For password protection or unlocking">
+  <button class="primary login-submit" type="submit" data-i18n="Enter KeyChat"></button><button type="button" id="unlock" class="secondary" hidden></button><div class="login-options"><button type="button" id="migrate" class="text-button" data-i18n="Migrate old plaintext key" hidden></button><button type="button" id="forget" class="text-button" data-i18n="Forget saved identity" hidden></button></div>
+  <p id="loginHint" class="hint" role="status" data-i18n="Keep a backup. A lost key cannot be recovered. Never paste a funded wallet key."></p><div class="privacy-note"><span>◇</span><p data-i18n="Private by default. Offline delivery is always your choice."></p></div></form></section>
+</main>
+<div id="app" class="app-shell" hidden>
+  <nav class="rail" aria-label="Navigation"><span class="brand-mark">k<span>•</span></span><button class="rail-active" aria-label="Chats">☷</button><button id="newDM" data-i18n-title="New private chat" aria-label="New private chat">＋</button><div class="rail-bottom"><button id="settings" data-i18n-title="Settings" aria-label="Settings">⚙</button><div id="meAvatar"></div></div></nav>
+  <aside class="sidebar"><header class="sidebar-heading"><div><p class="eyebrow">KEYCHAT</p><h1 data-i18n="Conversations"></h1></div><button id="newRoom" class="round-button" data-i18n-title="New room" aria-label="New room">＋</button></header><div class="searchbox"><span>⌕</span><input id="search" data-i18n-placeholder="Find a conversation" aria-label="Find a conversation"></div><div class="list-label"><span data-i18n="YOUR PEOPLE"></span><span class="live-dot"></span></div><nav id="convs" class="conversations" aria-label="Conversations"></nav><div class="sidebar-footer"><span>◇</span><div><strong data-i18n="Private by design"></strong><small data-i18n="Keys stay with you"></small></div><span class="version">v2</span></div></aside>
+  <main class="workspace"><div id="invites" class="invites" aria-live="polite"></div><section id="empty" class="empty-state"><div class="empty-art"><span class="empty-bubble">···</span><span class="empty-lock">◇</span></div><p class="eyebrow" data-i18n="A SPACE FOR YOUR PEOPLE"></p><h2 data-i18n="Say something only they can hear."></h2><p data-i18n="Start a private chat or bring everyone together in a room."></p><div class="empty-chips"><span>◇ <span data-i18n="Encrypted"></span></span><span>↻ <span data-i18n="Forward secrecy"></span></span><span>◎ <span data-i18n="No account required"></span></span></div></section>
+  <section id="chat" class="chat" hidden><header class="chat-header"><button id="back" class="icon-button back" aria-label="Back">‹</button><div class="chat-heading"><h2 id="chatTitle"></h2><p><span class="live-dot"></span><span id="chatStatus"></span></p></div><div class="header-actions"><button id="audioCall" class="icon-button" data-i18n-title="Voice call" aria-label="Voice call">☎</button><button id="videoCall" class="icon-button" data-i18n-title="Video call" aria-label="Video call">▣</button><button id="safety" class="icon-button" data-i18n-title="Verify safety code" aria-label="Verify safety code">◇</button><button id="members" class="icon-button" data-i18n-title="Members" aria-label="Members">☷</button><button id="leave" class="icon-button" data-i18n-title="Leave conversation" aria-label="Leave conversation">↗</button></div></header>
+  <div class="chat-subbar"><span class="encryption-label">◇ <span data-i18n="Only the intended participants can read messages."></span></span><div><button id="nickname" class="text-button" data-i18n="Nickname"></button><button id="inviteAgain" class="text-button" data-i18n="Invite again"></button></div></div>
+  <div id="messages" class="messages" aria-live="polite" aria-label="Messages"></div><div id="typing" class="typing" aria-live="polite"></div>
+  <form id="sendForm" class="composer"><div class="composer-input"><textarea id="text" rows="2" maxlength="12000" data-i18n-placeholder="Write a message…" aria-label="Message"></textarea></div><div class="composer-toolbar"><div class="composer-tools"><button id="emoji" type="button" class="icon-button" data-i18n-title="Emoji" aria-label="Emoji">☺</button><button id="attach" type="button" class="icon-button" data-i18n-title="Encrypted attachment" aria-label="Encrypted attachment">⌁</button><button id="mention" type="button" class="icon-button" data-i18n-title="Mention" aria-label="Mention">@</button><input type="file" id="fileInput" hidden></div><span class="composer-hint" data-i18n="Enter to send · Shift + Enter for a new line"></span><button id="send" class="primary send-button" type="submit"><span data-i18n="Send"></span> <span>↗</span></button></div></form></section></main>
+</div>
+<dialog id="roomDialog"><header><h2 data-i18n="Bring your people together"></h2><button data-close class="icon-button" aria-label="Close">×</button></header><form id="roomForm"><label for="roomName" data-i18n="Room name"></label><input id="roomName" required maxlength="64"><label for="roomPass" data-i18n="Room password · 12+ characters"></label><input id="roomPass" type="password" autocomplete="off"><p class="hint" data-i18n="Leave blank for a public room. Anyone who knows its name can join."></p><label class="check"><input id="roomOffline" type="checkbox"><span data-i18n="Keep encrypted offline messages for 24 hours"></span></label><p class="hint" data-i18n="All participants must choose the same delivery mode. A local vault is required for offline delivery."></p><label for="roomLimit" data-i18n="Member limit"></label><select id="roomLimit"><option>8</option><option>16</option><option selected>32</option></select><button class="primary" data-i18n="Create or join room"></button></form></dialog>
+<dialog id="dmDialog"><header><h2 data-i18n="A conversation for two"></h2><button data-close class="icon-button" aria-label="Close">×</button></header><form id="dmForm"><label for="dmAddr" data-i18n="Chat address or ENS name"></label><input id="dmAddr" placeholder="0x… / name.eth" required spellcheck="false"><p class="hint" data-i18n="Use the dedicated KeyChat address, not the wallet address."></p><label class="check"><input id="dmOffline" type="checkbox"><span data-i18n="Keep encrypted offline messages for 24 hours"></span></label><p class="hint" data-i18n="First connection requires both people online. Saved sessions can receive later."></p><button class="primary" data-i18n="Send invitation"></button></form></dialog>
+<dialog id="settingsDialog" class="settings-dialog"><header><h2 data-i18n="Make it yours"></h2><button data-close class="icon-button" aria-label="Close">×</button></header><p class="eyebrow" data-i18n="APPEARANCE"></p><label for="theme" data-i18n="Chat style"></label><select id="theme"><option value="wechat">WeChat · Quiet green</option><option value="qq">QQ · Clear blue</option><option value="imessage">iMessage · Soft silver</option></select><label for="language" data-i18n="Language"></label><select id="language"><option value="zh">简体中文</option><option value="en">English</option><option value="ja">日本語</option></select><hr><p class="eyebrow" data-i18n="YOUR IDENTITY"></p><code id="meAddr" class="address"></code><div class="button-row"><button id="copyAddr" class="secondary" data-i18n="Copy address"></button><button id="backupKey" class="secondary" data-i18n="Back up key"></button></div><hr><p class="eyebrow" data-i18n="NOTIFICATIONS"></p><p class="hint" data-i18n="Only “New invitation” is shown. No sender or message content."></p><div class="button-row"><button id="notifications" class="secondary" data-i18n="Enable notifications"></button><button id="disableNotifications" class="quiet" data-i18n="Disable"></button></div><hr><button id="logout" class="danger" data-i18n="Lock and sign out"></button></dialog>
+<dialog id="safetyDialog"><header><h2 data-i18n="Check that it is really them"></h2><button data-close class="icon-button" aria-label="Close">×</button></header><p data-i18n="Compare these six groups in person or over a trusted call. Both screens must match."></p><div id="safetyCode" class="safety-code"></div><code id="safetyPeer" class="address"></code><p class="hint" data-i18n="A matching code verifies the chat identities, not a person's real-world identity."></p></dialog>
+<dialog id="aliasDialog"><header><h2 data-i18n="A name just for you"></h2><button data-close class="icon-button" aria-label="Close">×</button></header><form id="aliasForm"><label for="aliasInput" data-i18n="Local nickname"></label><input id="aliasInput" maxlength="64"><p class="hint" data-i18n="Encrypted on this device. Never shared with the server."></p><button class="primary" data-i18n="Save"></button></form><button id="resolveName" class="text-button" data-i18n="Look up verified ENS name"></button></dialog>
+<dialog id="membersDialog"><header><h2 data-i18n="In this conversation"></h2><button data-close class="icon-button" aria-label="Close">×</button></header><div id="membersList"></div></dialog>
+<dialog id="backupDialog"><header><h2 data-i18n="Keep this key safe"></h2><button data-close class="icon-button" aria-label="Close">×</button></header><p data-i18n="Anyone with this key can use your identity. Store it in a trusted password manager."></p><code id="privateBackup" class="private-key"></code></dialog>
+<dialog id="forgetDialog"><header><h2 data-i18n="Forget this saved identity?"></h2><button data-close class="icon-button" aria-label="Close">×</button></header><p data-i18n="This removes the local vault and saved sessions. Make sure you have a backup."></p><button id="confirmForget" class="danger" data-i18n="Forget saved identity"></button></dialog>
+<dialog id="challenge"><header><h2 data-i18n="Quick verification"></h2></header><div id="challengeWidget"></div></dialog>
+<section id="callPanel" class="call-panel" hidden><video id="remoteVideo" autoplay playsinline></video><video id="localVideo" autoplay muted playsinline></video><button id="hangup" class="danger" data-i18n="End call"></button></section>
+<script type="module" src="/app.js"></script>
+</body></html>

@@ -1,0 +1,4 @@
+# Optional local secrets; production must use wrangler secret put.
+# TURNSTILE_SECRET_KEY=
+# VAPID_PRIVATE_JWK=
+# TURN_KEY_API_TOKEN=

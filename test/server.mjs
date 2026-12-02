@@ -1,0 +1,10 @@
+import { Miniflare,convertV4MiniflareOptions } from 'miniflare';
+import { build } from 'esbuild';
+import { mkdtemp,rm,readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join,resolve } from 'node:path';
+const dir = await mkdtemp(join(tmpdir(),'keychat-browser-'));
+await build({entryPoints:['src/runtime.js'],outfile:join(dir,'worker.mjs'),bundle:true,format:'esm',platform:'browser',external:['cloudflare:workers']});
+const mf = new Miniflare(convertV4MiniflareOptions({modules:true,script:await readFile(join(dir,'worker.mjs'),'utf8'),host:'127.0.0.1',port:8791,compatibilityDate:'2026-11-01',bindings:{LOCAL_DEV:'true'},durableObjects:{ROOMS:{className:'Channel',useSQLite:true},FILES:{className:'FileObject',useSQLite:true},GATE:{className:'Gate',useSQLite:true}},r2Buckets:['FILES_BUCKET'],serviceBindings:{ASSETS:async request=>{const path=new URL(request.url).pathname;const file=path==='/'?'index.html':path.slice(1);if(!['index.html','app.js','style.css','sw.js','icon.svg','manifest.webmanifest'].includes(file))return new Response('Not found',{status:404});const mime=file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':file.endsWith('.svg')?'image/svg+xml':file.endsWith('.webmanifest')?'application/manifest+json':'text/html';const headers={'Content-Type':mime};for(const line of (await readFile('public/_headers','utf8')).split('\n').slice(1)){const i=line.indexOf(':');if(i>0)headers[line.slice(0,i).trim()]=line.slice(i+1).trim();}return new Response(await readFile(resolve('public',file)),{headers});}}}));
+await mf.ready;console.log('KeyChat browser test server ready on 8791');
+for(const signal of ['SIGINT','SIGTERM'])process.on(signal,async()=>{await mf.dispose();await rm(dir,{recursive:true,force:true});process.exit(0);});

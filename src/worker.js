@@ -1,198 +1,245 @@
-// KeyChat 服务器（改自 cloudflare/workers-chat-demo）
-//
-// 与原版的差别：
-// 1. 登录：不再输入昵称，而是用以太坊风格（secp256k1）私钥对服务器给的随机数做 personal_sign，
-//    服务器由签名还原地址；私钥永远不离开浏览器。
-// 2. 不存储任何聊天数据：拿掉了原版写进 Durable Object storage 的聊天纪录，
-//    服务器只在内存里转发给「此刻在线」的人。离线的人收不到，重新整理就没了。
-// 3. 端到端加密：消息在浏览器里用 AES-GCM 加密，服务器只看得到密文、房间的杂凑 ID 和发送者地址。
-// 4. 每则消息都带发送者签名，服务器与接收者都会验证，无法冒充他人。
-// 5. 收件箱：每个地址有一个只在内存中运作的「收件箱」，用来即时通知「某人想和你私聊」。
 import { recoverPersonal, isAddress, toChecksum } from './shared/eth.js';
-import { loginMessage, msgMessage, inviteMessage, LIMITS } from './shared/protocol.js';
-
+import { loginMessage, helloMessage, packetMessage, inviteMessage, canonical, fresh, idOK, sidOK, validPacket, LIMITS } from './shared/protocol.js';
+import { sha256 } from '@noble/hashes/sha256';
+import { hex } from './shared/eth.js';
+import { json, token, turnstile, sendPush, validPushEndpoint, iceServers, FileObject } from './server-services.js';
+export { FileObject };
+const hash = text => hex(sha256(new TextEncoder().encode(text)));
+const fileStub = (env,id) => env.FILES.get(env.FILES.idFromName(id));
+function internal(request, channel, action) { const u = new URL(request.url); u.searchParams.set('channel',channel); u.searchParams.set('action',action); return new Request(u,request); }
 export default {
-  async fetch(request, env) {
-    const url = new URL(request.url);
-    const path = url.pathname.split('/').filter(Boolean);
-    if (path[0] !== 'api') return env.ASSETS.fetch(request);
+  async fetch(request,env) {
+    const u = new URL(request.url), p = u.pathname.split('/').filter(Boolean);
+    if (p[0] !== 'api') return env.ASSETS.fetch(request);
+    if (p[1] !== 'v2') return json({ error:'Please reload: KeyChat v2 required' },426);
+    const origin = request.headers.get('Origin');
+    if (origin && origin !== u.origin) return json({ error:'Origin rejected' },403);
+    if (p[2] === 'config') return json({ version:2, turnstile:env.TURNSTILE_SITE_KEY || '', local:env.LOCAL_DEV === 'true' && ['localhost','127.0.0.1'].includes(u.hostname), pushKey:env.VAPID_PUBLIC_KEY || '', files:!!env.FILES_BUCKET, turn:!!env.TURN_KEY_ID });
     try {
-      // /api/room/<64 位十六进制房间 ID>/ws
-      if (path[1] === 'room' && /^[0-9a-f]{64}$/.test(path[2] || '') && path[3] === 'ws') {
-        const stub = env.ROOMS.get(env.ROOMS.idFromName('room:' + path[2]));
-        return stub.fetch(withChannel(request, 'room:' + path[2]));
+      if (p[2] === 'file' && idOK(p[3]) && p.length === 4 && ['PUT','GET'].includes(request.method)) return fileStub(env,p[3]).fetch(internal(request,'',request.method === 'PUT' ? 'upload' : 'download'));
+      if (!['room','inbox'].includes(p[2]) || p.length !== 5 || !['ws','ping'].includes(p[4])) return json({ error:'Not found' },404);
+      if (p[2] === 'room' ? !idOK(p[3]) || p[4] !== 'ws' : !isAddress(p[3])) return json({ error:'Invalid channel' },400);
+      const ip = request.headers.get('CF-Connecting-IP') || 'local';
+      const rate = env.GATE.get(env.GATE.idFromName(hash(ip).slice(0,2)));
+      const allowed = await rate.fetch(new Request('https://internal/check?key='+hash(ip)));
+      if (!allowed.ok) return json({ error:'Rate limited' },429);
+      if (p[2] === 'room' || p[4] === 'ping') {
+        const action = p[4] === 'ping' ? 'invite' : 'room';
+        if (!await turnstile(request,env,request.headers.get('X-Turnstile-Token') || u.searchParams.get('token'),action)) return json({ error:'Verification required' },403);
       }
-      // /api/inbox/<地址>/ws 或 /api/inbox/<地址>/ping
-      if (path[1] === 'inbox' && isAddress(path[2] || '') && (path[3] === 'ws' || path[3] === 'ping')) {
-        const addr = toChecksum(path[2]);
-        const stub = env.ROOMS.get(env.ROOMS.idFromName('inbox:' + addr.toLowerCase()));
-        return stub.fetch(withChannel(request, 'inbox:' + addr, path[3]));
-      }
-      return json({ error: 'not found' }, 404);
-    } catch (e) {
-      return json({ error: 'server error' }, 500);
-    }
+      const channel = p[2]+':'+(p[2] === 'room' ? p[3] : toChecksum(p[3]));
+      return env.ROOMS.get(env.ROOMS.idFromName('v2:'+channel.toLowerCase())).fetch(internal(request,channel,p[4]));
+    } catch { return json({ error:'Service unavailable' },503); }
   }
 };
-
-function withChannel(request, channel, action) {
-  const u = new URL(request.url);
-  u.searchParams.set('channel', channel);
-  u.searchParams.set('action', action || 'ws');
-  return new Request(u, request);
+// Bounded per-IP admission limit, durable across isolate restarts. No IP stored.
+export class Gate {
+  constructor(state) { this.state = state; }
+  async fetch(req) {
+    const params = new URL(req.url).searchParams, key = params.get('key'), now = Date.now();
+    const quota = params.get('quota'), windowMs = ['file','ice'].includes(quota) ? 3600000 : 60000, limit = quota === 'file' ? 20 : quota === 'ice' ? 12 : 30;
+    const ok = await this.state.storage.transaction(async tx => {
+      const v = await tx.get(key) || { at:now, n:0 };
+      if (now-v.at >= windowMs) { v.at = now; v.n = 0; }
+      if (v.n >= limit) return false;
+      v.n++; v.expires = v.at+windowMs; await tx.put(key,v); return true;
+    });
+    if (!await this.state.storage.getAlarm()) await this.state.storage.setAlarm(now+60000);
+    return json({ ok },ok ? 200 : 429);
+  }
+  async alarm() {
+    const all = await this.state.storage.list(); let next = Infinity;
+    for (const [k,v] of all) { if ((v.expires || v.at+60000) <= Date.now()) await this.state.storage.delete(k); else next = Math.min(next,v.expires || v.at+60000); }
+    if (next < Infinity) await this.state.storage.setAlarm(next);
+  }
 }
-
-function json(obj, status) {
-  return new Response(JSON.stringify(obj), { status: status || 200, headers: { 'content-type': 'application/json' } });
-}
-
-function randomNonce() {
-  const b = new Uint8Array(16);
-  crypto.getRandomValues(b);
-  return [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
-}
-
-// =======================================================================================
-// Channel：一个房间（群聊或私聊）或一个地址的收件箱。
-// 只用 WebSocket Hibernation API；附件（attachment）里只放连线的身份资讯，不放任何消息。
 export class Channel {
-  constructor(state, env) {
-    this.state = state;
-    this.env = env;
-    this.buckets = new Map(); // 每条连线的限流桶（只在内存）
-  }
-
-  async fetch(request) {
-    const url = new URL(request.url);
-    const channel = url.searchParams.get('channel');
-    const action = url.searchParams.get('action');
-
-    if (action === 'ping') return this.handlePing(request, channel);
-
-    if (request.headers.get('Upgrade') !== 'websocket') return new Response('expected websocket', { status: 400 });
-    if (this.state.getWebSockets().length >= LIMITS.maxSockets) return new Response('channel full', { status: 429 });
-
-    const pair = new WebSocketPair();
-    const ws = pair[1];
+  constructor(state,env) { this.state = state; this.env = env; this.tail = Promise.resolve(); }
+  serial(fn) { const p = this.tail.then(fn); this.tail = p.catch(()=>{}); return p; }
+  fetch(request) { return this.serial(()=>this.handleFetch(request)); }
+  async handleFetch(request) {
+    const u = new URL(request.url), channel = u.searchParams.get('channel');
+    if (u.searchParams.get('action') === 'ping') return this.ping(request,channel);
+    if (request.headers.get('Upgrade') !== 'websocket') return json({ error:'WebSocket required' },400);
+    if (this.state.getWebSockets().length >= LIMITS.maxSockets+4) return json({ error:'Channel full' },429);
+    const pair = new WebSocketPair(), ws = pair[1], nonce = token();
     this.state.acceptWebSocket(ws);
-    const nonce = randomNonce();
-    ws.serializeAttachment({ channel, host: url.host, nonce, address: null, pubkey: null, since: Date.now() });
-    ws.send(JSON.stringify({ t: 'challenge', nonce, channel, host: url.host }));
-    return new Response(null, { status: 101, webSocket: pair[0] });
+    ws.serializeAttachment({ channel, host:u.host, nonce, since:Date.now(), address:null, tokens:LIMITS.burst, at:Date.now() });
+    await this.schedule(Date.now()+30000);
+    ws.send(JSON.stringify({ t:'challenge', v:2, nonce, channel, host:u.host }));
+    return new Response(null,{ status:101, webSocket:pair[0] });
   }
-
-  async webSocketMessage(ws, raw) {
-    const meta = ws.deserializeAttachment() || {};
-    if (typeof raw !== 'string' || raw.length > LIMITS.maxFrame) return this.fail(ws, 'frame too large');
-    let data;
-    try { data = JSON.parse(raw); } catch { return this.fail(ws, 'bad json'); }
-
-    // ---- 第一步：签名登录 ----
-    if (!meta.address) {
-      if (data.t !== 'auth' || typeof data.sig !== 'string' || !isAddress(data.address || '')) return this.fail(ws, 'auth required');
-      let who;
-      try { who = recoverPersonal(loginMessage(meta.host, meta.channel, meta.nonce), data.sig); } catch { return this.fail(ws, 'bad signature'); }
-      // 签名还原出的地址必须等于声称的地址（签错内容会还原出别的地址）
-      if (who.address !== toChecksum(data.address)) return this.fail(ws, 'bad signature');
-      // 收件箱只能由地址本人连上
-      if (meta.channel.startsWith('inbox:') && who.address.toLowerCase() !== meta.channel.slice(6).toLowerCase()) return this.fail(ws, 'not your inbox');
-      meta.address = who.address;
-      meta.pubkey = who.pubkey;
-      meta.nonce = null; // 随机数只能用一次
-      ws.serializeAttachment(meta);
-      const members = this.members();
-      ws.send(JSON.stringify({ t: 'ready', you: who.address, pubkey: who.pubkey, members }));
-      if (meta.channel.startsWith('room:') && members.filter((m) => m.address === who.address).length === 1) {
-        this.broadcast({ t: 'join', address: who.address, pubkey: who.pubkey }, ws);
-      }
+  webSocketMessage(ws,raw) { return this.serial(async()=>{
+    try { await this.message(ws,raw); } catch { this.send(ws,{ t:'error', error:'Invalid request' }); }
+  }); }
+  async message(ws,raw) {
+    let m = ws.deserializeAttachment(); if (!m) return;
+    if (typeof raw !== 'string' || raw.length > LIMITS.maxFrame) return this.fail(ws,'Frame too large');
+    const d = JSON.parse(raw);
+    if (!m.address) return this.auth(ws,m,d);
+    if (!this.allow(ws,m)) return this.send(ws,{ t:'error', error:'Rate limited' });
+    if (d.t === 'service') return this.service(ws,m,d);
+    if (d.t === 'ack' && sidOK(d.id)) { await this.ack(m,d.id); return; }
+    if (!m.channel.startsWith('room:') || !validPacket(d) || !fresh(d.ts) || d.from !== m.address || d.sid !== m.hello.session) return this.send(ws,{ t:'error', error:'Invalid or expired packet' });
+    if (recoverPersonal(packetMessage(m.host,m.channel.slice(5),d),d.sig).address !== m.address) return this.fail(ws,'Bad signature');
+    if (d.to && !isAddress(d.to)) return;
+    const config = await this.state.storage.get('config');
+    if (!config || config.banned.includes(m.address)) return this.fail(ws,'Removed from room');
+    if (d.kind === 'group' && d.header.revision !== config.revision) return this.send(ws,{t:'error',error:'Membership changed',id:d.id,revision:config.revision});
+    const replay = 'replay:'+hash(packetMessage(m.host,m.channel.slice(5),d));
+    const idKey = 'id:'+d.id;
+    if (await this.state.storage.get(replay) || await this.state.storage.get(idKey)) return this.send(ws,{ t:'error', error:'Replay rejected', id:d.id });
+    const expires = d.ts + LIMITS.maxSkewMs;
+    await this.state.storage.put({ [replay]:expires, [idKey]:Date.now()+LIMITS.ttl });
+    await this.schedule(Math.min(expires,Date.now()+LIMITS.ttl));
+    if (d.kind === 'control') {
+      const { action, target } = d.header;
+      if (action === 'kick' && config.owner === m.address && isAddress(target) && target !== m.address) {
+        config.banned.push(toChecksum(target)); config.banned = [...new Set(config.banned)];
+        if (config.banned.length > 128) return this.send(ws,{ t:'error', error:'Ban limit reached' });
+        await this.state.storage.put('config',config);
+        this.broadcast(d); await this.removeMember(toChecksum(target),'kicked');
+      } else if (action === 'leave') { this.broadcast(d); await this.removeMember(m.address,'left'); }
       return;
     }
-
-    // ---- 之后：只转发加密消息 ----
-    if (!meta.channel.startsWith('room:')) return; // 收件箱连线只接收通知
-    if (data.t !== 'msg') return;
-    if (!this.allow(ws)) { ws.send(JSON.stringify({ t: 'error', error: 'rate limited' })); return; }
-    const { iv, ct, ts, sig } = data;
-    if (typeof iv !== 'string' || typeof ct !== 'string' || typeof sig !== 'string' || !Number.isFinite(ts)) return;
-    if (iv.length > 32 || ct.length > LIMITS.maxCipher) { ws.send(JSON.stringify({ t: 'error', error: 'message too long' })); return; }
-    if (Math.abs(Date.now() - ts) > LIMITS.maxSkewMs) { ws.send(JSON.stringify({ t: 'error', error: 'clock skew' })); return; }
-    // 验证发送者签名：只能用自己的私钥发言
-    let who;
-    try { who = recoverPersonal(msgMessage(meta.channel.slice(5), ts, iv, ct), sig); } catch { return; }
-    if (who.address !== meta.address) return;
-    this.broadcast({ t: 'msg', from: meta.address, iv, ct, ts, sig });
-  }
-
-  /** 私聊邀请：验证签名后，只转给此刻在线的收件人；不在线就丢弃（不存储） */
-  async handlePing(request, channel) {
-    if (request.method !== 'POST') return json({ error: 'method' }, 405);
-    let body;
-    try { body = await request.json(); } catch { return json({ error: 'bad json' }, 400); }
-    const { from, to, ts, sig } = body || {};
-    if (!isAddress(from || '') || !isAddress(to || '') || !Number.isFinite(ts) || typeof sig !== 'string') return json({ error: 'bad request' }, 400);
-    if (toChecksum(to) !== channel.slice(6)) return json({ error: 'wrong inbox' }, 400);
-    if (Math.abs(Date.now() - ts) > LIMITS.maxSkewMs) return json({ error: 'clock skew' }, 400);
-    let who;
-    try { who = recoverPersonal(inviteMessage(toChecksum(from), toChecksum(to), ts), sig); } catch { return json({ error: 'bad signature' }, 401); }
-    if (who.address !== toChecksum(from)) return json({ error: 'bad signature' }, 401);
-    // 同一个发送者对同一个收件箱的限流（内存）
-    const key = 'ping:' + who.address;
-    const last = this.buckets.get(key) || 0;
-    if (Date.now() - last < 3000) return json({ error: 'rate limited' }, 429);
-    this.buckets.set(key, Date.now());
-    let delivered = 0;
-    for (const ws of this.state.getWebSockets()) {
-      const m = ws.deserializeAttachment();
-      if (m && m.address) { try { ws.send(JSON.stringify({ t: 'invite', from: who.address, ts, sig })); delivered++; } catch { /* 连线已断 */ } }
+    if (config.kind === 'dm' && d.kind !== 'dm' || config.kind === 'room' && !['key','group'].includes(d.kind)) return;
+    const members = await this.members();
+    if (d.to && !members.some(v=>v.address === d.to)) return;
+    if (config.offline && ['group','dm','key'].includes(d.kind)) {
+      const entries = await this.state.storage.list({ prefix:'msg:' });
+      if (entries.size >= LIMITS.maxHistory) return this.send(ws,{ t:'error', error:'Offline queue full', id:d.id });
+      const recipients = members.filter(x=>x.address !== m.address && (!d.to || x.address === d.to)).map(x=>({ address:x.address, session:x.hello.session }));
+      if (recipients.length) {
+        const seq = (await this.state.storage.get('seq') || 0)+1;
+        await this.state.storage.put('seq',seq);
+        await this.state.storage.put('msg:'+String(seq).padStart(12,'0'),{ packet:d, recipients, expires:Date.now()+LIMITS.ttl });
+        await this.schedule(Date.now()+LIMITS.ttl);
+      }
     }
-    return json({ delivered: delivered > 0 });
+    this.broadcast(d,d.to); this.send(ws,{ t:'sent', id:d.id });
   }
-
-  async webSocketClose(ws) { this.left(ws); }
-  async webSocketError(ws) { this.left(ws); }
-
-  left(ws) {
-    const meta = ws.deserializeAttachment() || {};
-    this.buckets.delete(ws);
-    try { ws.close(1000, 'bye'); } catch { /* 已关闭 */ }
-    if (!meta.address || !meta.channel || !meta.channel.startsWith('room:')) return;
-    // 同一个地址可能开了好几个分页：最后一个离开才广播
-    const still = this.state.getWebSockets().some((w) => w !== ws && (w.deserializeAttachment() || {}).address === meta.address);
-    if (!still) this.broadcast({ t: 'leave', address: meta.address }, ws);
-  }
-
-  members() {
-    const seen = new Map();
-    for (const ws of this.state.getWebSockets()) {
-      const m = ws.deserializeAttachment();
-      if (m && m.address && !seen.has(m.address)) seen.set(m.address, { address: m.address, pubkey: m.pubkey });
+  async auth(ws,m,d) {
+    if (Date.now()-m.since > 30000 || d.t !== 'auth' || !isAddress(d.address) || typeof d.sig !== 'string') return this.fail(ws,'Authentication expired');
+    const h = d.hello;
+    if (!h || !sidOK(h.session) || !/^(02|03)[0-9a-f]{64}$/.test(h.epk) || typeof h.offline !== 'boolean' || !['room','dm','inbox'].includes(h.kind)) return this.fail(ws,'Invalid session');
+    const who = recoverPersonal(loginMessage(m.host,m.channel,m.nonce,h),d.sig);
+    if (who.address !== toChecksum(d.address) || recoverPersonal(helloMessage(m.host,m.channel,h),d.helloSig).address !== who.address) return this.fail(ws,'Bad signature');
+    if (m.channel.startsWith('inbox:')) {
+      if (h.kind !== 'inbox' || who.address !== m.channel.slice(6)) return this.fail(ws,'Not your inbox');
+    } else {
+      if (h.kind === 'inbox' || !Number.isInteger(h.maxMembers) || h.maxMembers < 2 || h.maxMembers > LIMITS.maxSockets) return this.fail(ws,'Invalid room policy');
+      if (h.kind === 'dm') {
+        if (!Array.isArray(h.peers) || h.peers.length !== 2 || !h.peers.every(isAddress) || !h.peers.includes(who.address) || h.peers[0] === h.peers[1]) return this.fail(ws,'Invalid DM participants');
+        const expected = hash('keychat-v2/dm/'+h.peers.map(x=>x.toLowerCase()).sort().join('/'));
+        if (expected !== m.channel.slice(5)) return this.fail(ws,'Wrong DM room');
+      }
+      let config = await this.state.storage.get('config');
+      if (!config) { config = { kind:h.kind, offline:h.offline, maxMembers:h.kind === 'dm' ? 2 : h.maxMembers, peers:h.kind === 'dm' ? h.peers.slice().sort() : [], owner:who.address, banned:[], revision:0 }; await this.state.storage.put('config',config); }
+      if (config.kind !== h.kind || config.offline !== h.offline || config.banned.includes(who.address) || config.kind === 'dm' && !config.peers.includes(who.address)) return this.fail(ws,'Room policy mismatch or banned identity');
+      const old = await this.members();
+      if (!old.some(x=>x.address === who.address) && old.length >= config.maxMembers) return this.fail(ws,'Room full');
+      if (old.find(x=>x.address === who.address)?.hello.session !== h.session) { config.revision = (config.revision || 0)+1; await this.state.storage.put('config',config); }
     }
-    return [...seen.values()];
+    // One active device per identity/room; prevents ratchet-state forks.
+    for (const s of this.state.getWebSockets()) if (s !== ws && s.deserializeAttachment()?.address === who.address) this.fail(s,'Identity opened in another tab');
+    m = { ...m, ...who, nonce:null, hello:h, helloSig:d.helloSig };
+    ws.serializeAttachment(m);
+    const config = await this.state.storage.get('config');
+    if (config?.offline) { await this.state.storage.put('member:'+who.address,{ address:who.address, pubkey:who.pubkey, hello:h, helloSig:d.helloSig, expires:Date.now()+LIMITS.ttl }); await this.schedule(Date.now()+LIMITS.ttl); }
+    this.send(ws,{ t:'ready', v:2, you:who.address, config:config || null, members:await this.members() });
+    this.broadcast({ t:'join', revision:config?.revision, member:{ address:who.address, pubkey:who.pubkey, hello:h, helloSig:d.helloSig } },null,ws);
+    if (config?.offline) {
+      for (const [key,entry] of await this.state.storage.list({ prefix:'msg:' })) {
+        if (entry.expires <= Date.now()) { await this.state.storage.delete(key); continue; }
+        if (entry.recipients.some(x=>x.address === who.address && x.session === h.session)) this.send(ws,{ t:'history', receivedAt:entry.packet.ts, expires:entry.expires, packet:entry.packet });
+      }
+    }
+    if (h.kind === 'inbox') for (const [key,entry] of await this.state.storage.list({ prefix:'invite:' })) { if (entry.expires > Date.now()) this.send(ws,{ t:'invite', ...entry.body, history:true }); await this.state.storage.delete(key); }
   }
-
-  broadcast(obj, except) {
-    const s = JSON.stringify(obj);
-    for (const ws of this.state.getWebSockets()) {
-      if (ws === except) continue;
-      const m = ws.deserializeAttachment();
-      if (!m || !m.address) continue;
-      try { ws.send(s); } catch { /* 连线已断，由 close 处理 */ }
+  async members() {
+    const map = new Map();
+    for (const [,m] of await this.state.storage.list({ prefix:'member:' })) if (m.expires > Date.now()) map.set(m.address,{ ...m, online:false });
+    for (const ws of this.state.getWebSockets()) { const m = ws.deserializeAttachment(); if (m?.address) map.set(m.address,{ address:m.address, pubkey:m.pubkey, hello:m.hello, helloSig:m.helloSig, online:true }); }
+    return [...map.values()];
+  }
+  async ack(m,id) {
+    for (const [key,e] of await this.state.storage.list({ prefix:'msg:' })) if (e.packet.id === id) {
+      e.recipients = e.recipients.filter(x=>x.address !== m.address || x.session !== m.hello.session);
+      if (e.recipients.length) await this.state.storage.put(key,e); else await this.state.storage.delete(key);
     }
   }
-
-  /** 每条连线的令牌桶限流：每秒补 1 个，最多 8 个 */
-  allow(ws) {
-    const now = Date.now();
-    let b = this.buckets.get(ws);
-    if (!b) { b = { tokens: LIMITS.burst, at: now }; this.buckets.set(ws, b); }
-    b.tokens = Math.min(LIMITS.burst, b.tokens + (now - b.at) / 1000 * LIMITS.perSecond);
-    b.at = now;
-    if (b.tokens < 1) return false;
-    b.tokens -= 1;
-    return true;
+  async service(ws,m,d) {
+    if (!sidOK(d.id)) return;
+    try {
+      let result;
+      if (['ice','file'].includes(d.op)) {
+        const key = hash('service/'+m.address+'/'+d.op), gate = this.env.GATE.get(this.env.GATE.idFromName(key.slice(0,2)));
+        const allowed = await gate.fetch(new Request('https://internal/check?key='+key+'&quota='+d.op));
+        if (!allowed.ok) throw new Error('Service quota exceeded; try again later');
+      }
+      if (d.op === 'ice' && m.channel.startsWith('room:')) result = await iceServers(this.env);
+      else if (d.op === 'file' && m.channel.startsWith('room:')) {
+        const id = token(); const r = await fileStub(this.env,id).fetch(new Request('https://internal/?action=prepare&id='+id));
+        result = await r.json(); if (!r.ok) throw new Error(result.error);
+      } else if (d.op === 'push' && m.channel.startsWith('inbox:')) {
+        if (!validPushEndpoint(d.endpoint) || !this.env.VAPID_PUBLIC_KEY || !this.env.VAPID_PRIVATE_JWK) throw new Error('Push unavailable');
+        await this.state.storage.put('push',{ endpoint:d.endpoint, expires:Date.now()+30*LIMITS.ttl }); await this.schedule(Date.now()+30*LIMITS.ttl); result = { ok:true };
+      } else if (d.op === 'unpush' && m.channel.startsWith('inbox:')) { await this.state.storage.delete('push'); result = { ok:true }; }
+      else throw new Error('Unknown operation');
+      this.send(ws,{ t:'service', id:d.id, result });
+    } catch (e) { this.send(ws,{ t:'service', id:d.id, error:e.message }); }
   }
-
-  fail(ws, reason) {
-    try { ws.send(JSON.stringify({ t: 'error', error: reason })); ws.close(1008, reason); } catch { /* 已关闭 */ }
+  async ping(request,channel) {
+    if (request.method !== 'POST') return json({ error:'Method not allowed' },405);
+    const raw = await request.text(); if (raw.length > 4096) return json({ error:'Too large' },413);
+    const { sig,...body } = JSON.parse(raw), { from,to,ts,id } = body;
+    if (!isAddress(from) || !isAddress(to) || !sidOK(id) || !fresh(ts) || to !== channel.slice(6)) return json({ error:'Invalid invitation' },400);
+    if (recoverPersonal(inviteMessage(new URL(request.url).host,body),sig).address !== from) return json({ error:'Bad signature' },401);
+    const key = 'replay:invite:'+hash(canonical(body)); if (await this.state.storage.get(key)) return json({ error:'Replay' },409);
+    const last = await this.state.storage.get('ping:'+from) || 0; if (Date.now()-last < 10000) return json({ error:'Rate limited' },429);
+    await this.state.storage.put({ [key]:ts+LIMITS.maxSkewMs, ['ping:'+from]:Date.now() }); await this.schedule(ts+LIMITS.maxSkewMs);
+    let delivered = false;
+    for (const ws of this.state.getWebSockets()) if (ws.deserializeAttachment()?.address === to) { this.send(ws,{ t:'invite',...body,sig }); delivered = true; }
+    let pushed = false; const sub = await this.state.storage.get('push');
+    if (!delivered && sub?.expires > Date.now()) {
+      const pending = await this.state.storage.list({ prefix:'invite:' });
+      if (pending.size < 50) { await this.state.storage.put('invite:'+id,{ body:{ ...body,sig },expires:Date.now()+LIMITS.ttl }); await this.schedule(Date.now()+LIMITS.ttl); }
+      try { const r = await sendPush(sub.endpoint,this.env); pushed = r.ok; if ([404,410].includes(r.status)) await this.state.storage.delete('push'); } catch { /* Invite remains available on reconnect. */ }
+    }
+    return json({ delivered,pushed });
   }
+  allow(ws,m) { const now = Date.now(); m.tokens = Math.min(LIMITS.burst,m.tokens+(now-m.at)/1000*LIMITS.perSecond); m.at = now; const ok = m.tokens >= 1; if (ok) m.tokens--; ws.serializeAttachment(m); return ok; }
+  send(ws,obj) { try { ws.send(JSON.stringify(obj)); } catch {} }
+  broadcast(obj,to = null,except = null) { for (const ws of this.state.getWebSockets()) { const m = ws.deserializeAttachment(); if (ws !== except && m?.address && (!to || m.address === to)) this.send(ws,obj); } }
+  fail(ws,error) { this.send(ws,{ t:'error', error, fatal:true }); try { ws.close(1008,error.slice(0,100)); } catch {} }
+  async removeMember(address,reason) {
+    await this.state.storage.delete('member:'+address);
+    for (const ws of this.state.getWebSockets()) if (ws.deserializeAttachment()?.address === address) { ws.serializeAttachment({}); this.fail(ws,reason); }
+    const config = await this.state.storage.get('config'); if (config) { config.revision = (config.revision || 0)+1; await this.state.storage.put('config',config); }
+    this.broadcast({ t:'leave', address, reason, revision:config?.revision });
+  }
+  webSocketClose(ws) { return this.serial(()=>this.left(ws)); }
+  webSocketError(ws) { return this.serial(()=>this.left(ws)); }
+  async left(ws) {
+    const m = ws.deserializeAttachment(); ws.serializeAttachment({}); try { ws.close(1000,'Disconnected'); } catch {}
+    if (!m?.address) return;
+    if (this.state.getWebSockets().some(s=>s !== ws && s.deserializeAttachment()?.address === m.address)) return;
+    const config = await this.state.storage.get('config');
+    if (config && !config.offline) { config.revision = (config.revision || 0)+1; await this.state.storage.put('config',config); }
+    this.broadcast({ t:config?.offline ? 'presence' : 'leave', address:m.address, online:false, revision:config?.revision });
+  }
+  async schedule(when) { const old = await this.state.storage.getAlarm(); if (old === null || old > when) await this.state.storage.setAlarm(Math.max(Date.now()+1,when)); }
+  alarm() { return this.serial(async()=>{
+    const now = Date.now(); let next = Infinity;
+    for (const [key,v] of await this.state.storage.list()) {
+      let expires = key.startsWith('replay:') || key.startsWith('id:') ? v : key.startsWith('ping:') ? v+LIMITS.maxSkewMs : v?.expires;
+      if (!expires) continue;
+      if (expires <= now) {
+        if (key.startsWith('member:') && this.state.getWebSockets().some(s=>s.deserializeAttachment()?.address === v.address)) { v.expires = now+LIMITS.ttl; await this.state.storage.put(key,v); next = Math.min(next,v.expires); continue; }
+        await this.state.storage.delete(key); if (key.startsWith('member:')) { const config = await this.state.storage.get('config'); if (config) { config.revision = (config.revision || 0)+1; await this.state.storage.put('config',config); } this.broadcast({ t:'leave', address:v.address, reason:'expired',revision:config?.revision }); }
+      } else next = Math.min(next,expires);
+    }
+    for (const ws of this.state.getWebSockets()) { const m = ws.deserializeAttachment(); if (m?.nonce) { if (m.since+30000 <= now) this.fail(ws,'Authentication timeout'); else next = Math.min(next,m.since+30000); } }
+    if (next < Infinity) await this.state.storage.setAlarm(next);
+  }); }
 }

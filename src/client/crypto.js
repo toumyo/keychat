@@ -1,62 +1,70 @@
-// 浏览器端加密：房间 ID、房间密钥、私聊密钥、AES-GCM 加解密
 import { secp, hex, unhex, addressFromPub } from '../shared/eth.js';
 import { sha256 } from '@noble/hashes/sha256';
 import { hkdf } from '@noble/hashes/hkdf';
-
-const enc = new TextEncoder();
-const dec = new TextDecoder();
-
-export const b64 = (u8) => btoa(String.fromCharCode(...u8));
-export const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
-
-/** 群聊房间 ID：房间名 + 密码的杂凑；服务器只看得到这个杂凑 */
-export function roomIdOf(name, password) {
-  return hex(sha256(enc.encode(`keychat-room\n${name}\n${password || ''}`)));
+import { hmac } from '@noble/hashes/hmac';
+export const enc = new TextEncoder();
+const dec = new TextDecoder('utf-8', { fatal: true });
+export const random = n => crypto.getRandomValues(new Uint8Array(n));
+export const randomId = () => hex(random(16));
+export const b64 = u => { let s = ''; for (let i = 0; i < u.length; i += 8192) s += String.fromCharCode(...u.subarray(i, i + 8192)); return btoa(s); };
+export const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+export const digest = s => hex(sha256(typeof s === 'string' ? enc.encode(s) : s));
+export const kdf = (secret, salt, info, length = 32) => hkdf(sha256, secret, salt, enc.encode('keychat-v2/' + info), length);
+export const aesKey = raw => crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']);
+export async function slowKey(password, salt) {
+  const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 600000 }, base, 256));
 }
-
-/** 私聊房间 ID：两个地址排序后的杂凑 */
-export function dmRoomIdOf(a, b) {
-  const [x, y] = [a.toLowerCase(), b.toLowerCase()].sort();
-  return hex(sha256(enc.encode(`keychat-dm\n${x}\n${y}`)));
+export async function roomSecrets(name, password = '') {
+  name = name.trim().normalize('NFC');
+  if (!name || name.length > 64) throw new Error('Invalid room name');
+  if (password && [...password].length < 12) throw new Error('Password must have at least 12 characters');
+  const master = await slowKey(password, enc.encode('keychat-v2/room/' + name));
+  const salt = sha256(enc.encode(name));
+  const roomId = hex(kdf(master, salt, 'room-id'));
+  const root = kdf(master, salt, 'room-auth');
+  master.fill(0);
+  return { roomId, root };
 }
-
-/** 群聊密钥：PBKDF2（房间名 + 密码）→ AES-256-GCM。没有密码的房间，知道房间名的人都能解开。 */
-export async function roomKey(name, password) {
-  const base = await crypto.subtle.importKey('raw', enc.encode(`${name}\n${password || ''}`), 'PBKDF2', false, ['deriveKey']);
-  return crypto.subtle.deriveKey(
-    { name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode('keychat-room-key-v1:' + name), iterations: 200000 },
-    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+export const roomIdOf = async (name, pass) => (await roomSecrets(name, pass)).roomId;
+export const dmRoomIdOf = (a, b) => digest('keychat-v2/dm/' + [a.toLowerCase(), b.toLowerCase()].sort().join('/'));
+export function pad(text) {
+  const bytes = enc.encode(text); const result = new Uint8Array(Math.ceil((bytes.length + 4) / 256) * 256);
+  new DataView(result.buffer).setUint32(0, bytes.length); result.set(bytes, 4); return result;
 }
-
-/** 私聊密钥：secp256k1 ECDH（我的私钥 × 对方公钥）→ HKDF-SHA256 → AES-256-GCM */
-export async function dmKey(privHex, peerPubHex, roomId) {
-  const shared = secp.getSharedSecret(unhex(privHex), unhex(peerPubHex), true).slice(1);
-  const k = hkdf(sha256, shared, unhex(roomId), enc.encode('keychat-dm-v1'), 32);
-  return crypto.subtle.importKey('raw', k, 'AES-GCM', false, ['encrypt', 'decrypt']);
+export function unpad(bytes) {
+  if (bytes.length < 256 || bytes.length % 256) throw new Error('Bad padding');
+  const n = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0);
+  if (n > bytes.length - 4 || bytes.subarray(n + 4).some(x => x !== 0)) throw new Error('Bad padding');
+  return dec.decode(bytes.subarray(4, n + 4));
 }
-
-/** 加密：附加资料（AAD）绑定房间 ID，密文不能被搬到别的房间 */
-export async function encrypt(key, text, roomId) {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(roomId) }, key, enc.encode(text)));
-  return { iv: b64(iv), ct: b64(ct) };
+export async function encrypt(key, text, aad) {
+  if (key instanceof Uint8Array) key = await aesKey(key);
+  const iv = random(12);
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: enc.encode(aad) }, key, pad(text));
+  return { iv: b64(iv), ct: b64(new Uint8Array(ct)) };
 }
-
-export async function decrypt(key, iv, ct, roomId) {
-  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(iv), additionalData: enc.encode(roomId) }, key, unb64(ct));
-  return dec.decode(pt);
+export async function decrypt(key, iv, ct, aad) {
+  if (key instanceof Uint8Array) key = await aesKey(key);
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(iv), additionalData: enc.encode(aad) }, key, unb64(ct));
+  return unpad(new Uint8Array(pt));
 }
-
-export function newPrivateKey() { return '0x' + hex(secp.utils.randomPrivateKey()); }
-
+export const newPrivateKey = () => '0x' + hex(secp.utils.randomPrivateKey());
 export function normalizePriv(s) {
   const h = s.trim().replace(/^0x/i, '').toLowerCase();
-  if (!/^[0-9a-f]{64}$/.test(h)) throw new Error('私钥必须是 64 位十六进制');
-  if (!secp.utils.isValidPrivateKey(h)) throw new Error('无效的私钥');
+  if (!/^[0-9a-f]{64}$/.test(h) || !secp.utils.isValidPrivateKey(h)) throw new Error('Invalid private key');
   return '0x' + h;
 }
-
-export function accountOf(privHex) {
-  const pub = secp.getPublicKey(unhex(privHex), false);
-  return { address: addressFromPub(pub), pubkey: hex(secp.getPublicKey(unhex(privHex), true)) };
+export function accountOf(priv) { const pubkey = hex(secp.getPublicKey(unhex(priv), true)); return { address: addressFromPub(pubkey), pubkey }; }
+export const keypair = () => { const priv = newPrivateKey(); return { priv, pub: accountOf(priv).pubkey }; };
+export const dh = (priv, pub) => secp.getSharedSecret(unhex(priv), unhex(pub), true).slice(1);
+export function pairKey(local, peer, room, root = new Uint8Array(32)) {
+  const shared = dh(local.priv, peer.epk);
+  const context = [local.session, peer.session].sort().join('/');
+  const key = kdf(shared, root, 'pair/' + room + '/' + context); shared.fill(0); return key;
+}
+export const chainStep = chain => ({ key: hmac(sha256, chain, new Uint8Array([1])), next: hmac(sha256, chain, new Uint8Array([2])) });
+export function safetyCode(a, b) {
+  const hash = sha256(enc.encode('keychat-v2/safety/' + [a, b].sort().join('/')));
+  return Array.from({ length: 6 }, (_, i) => String(new DataView(hash.buffer).getUint32(i * 4) % 100000).padStart(5, '0')).join(' ');
 }

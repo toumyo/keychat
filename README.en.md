@@ -1,0 +1,69 @@
+# KeyChat v2
+
+[中文](README.md) · [Deployment](docs/DEPLOYMENT.md) · [Protocol](docs/PROTOCOL.md) · [Security](SECURITY.md)
+
+End-to-end encrypted chat on Cloudflare Workers and Durable Objects. Live relay is the default; conversations can opt into encrypted offline delivery for up to 24 hours. The server never receives message decryption keys.
+
+![KeyChat](docs/screenshots/wechat.png)
+
+## Features
+
+- WeChat, QQ and iMessage inspired themes; responsive desktop/mobile layouts; Chinese, Japanese and English.
+- Password rooms: PBKDF2-SHA256 (600,000 rounds), then domain-separated HKDF room IDs and authentication keys. Nonempty passwords require 12 characters.
+- Private chats: identity-signed ephemeral ECDH, classical Double Ratchet and six-group safety codes.
+- Groups: independent Sender Keys, rotation on membership changes, owner removal and member limits.
+- Local identity vault: password-encrypted AES-GCM or WebAuthn PRF where supported; memory-only remains available. No plaintext private-key persistence.
+- Persistent replay checks, ±2-minute live timestamp window and 256-byte message padding.
+- Optional 24-hour offline ciphertext, encrypted local session recovery, recipient acknowledgements and automatic expiry.
+- Browser-encrypted R2 attachments, maximum 10 MiB, expiring after 24 hours.
+- WebRTC voice/video in private chats with encrypted signaling and optional Cloudflare TURN.
+- Installable PWA and opt-in generic push notifications for private invitations.
+- Encrypted local aliases, ENS lookup, sanitized Markdown, typing, reactions and address mentions.
+- MetaMask login derives a separate chat identity from a purpose- and origin-bound signature.
+
+## Development
+
+Node.js 24+:
+
+```sh
+npm ci
+npm run build
+npm run dev
+```
+
+Use the localhost URL printed by Wrangler. Only local development bypasses Turnstile. R2, Web Push and TURN require configuration; see [deployment](docs/DEPLOYMENT.md).
+
+For a completely local demonstration including emulated R2, run `npm run build` then `node test/server.mjs` and visit `http://127.0.0.1:8791`. Use separate browser profiles for different identities. Never publish the local test server.
+
+## Use
+
+Create/import a key and back it up. Select memory-only, a password vault or a supported PRF Passkey. Join the same room name/password or invite another **chat address**. A wallet address is not the derived chat address; ENS resolution is optional and does not automatically discover someone's derived identity.
+
+Both parties must be online for initial private-session establishment. Compare safety codes through a trusted channel. Offline delivery requires a saved encrypted vault and recovery of the original browser session. Already-read plaintext history stays in page memory only.
+
+Passkey PRF support varies by browser and authenticator; unsupported devices can explicitly choose password storage. Wallet identity derivation depends on the wallet, signing result and origin. Keep a private-key backup and never disclose the derivation signature.
+
+## Verification
+
+```sh
+npm run check
+npx playwright install chromium
+npm run test:browser
+npm audit --audit-level=high
+```
+
+`PLAYWRIGHT_CHANNEL=chrome npm run test:browser` uses an installed Chrome. Media tests use synthetic camera/microphone streams. CI runs tests for pushes and pull requests and deploys main to `chat.toumyou.com` only after tests pass and production credentials are configured. Dependabot checks npm and Actions weekly.
+
+| QQ | iMessage |
+|---|---|
+| ![QQ](docs/screenshots/qq.png) | ![iMessage](docs/screenshots/imessage.png) |
+
+[Login](docs/screenshots/login.png) · [Mobile](docs/screenshots/mobile.png)
+
+## Security scope
+
+This is a custom implementation, not Signal wire compatibility or an independently audited cryptographic product. Forward secrecy does not protect a compromised active endpoint, unlocked vault, malicious extension or old vault backups. Traffic metadata and size buckets remain visible. Public rooms have no password secrecy; removing an identity cannot prevent a person from creating another one.
+
+v2 intentionally breaks v1 room/session/ciphertext compatibility. Refresh all clients and establish new conversations. v1 API requests return 426. Read the [protocol and persistence inventory](docs/PROTOCOL.md) and [security policy](SECURITY.md).
+
+License: see [LICENSE](LICENSE) (BSD-style terms; original attribution retained).
