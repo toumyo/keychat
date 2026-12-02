@@ -148,3 +148,24 @@ test('archived conversations receive messages and restore history, drafts and pr
   await a.locator('#conversationSettings').click();await expect(a.locator('#archiveConversation')).toBeChecked();await a.locator('#archiveConversation').uncheck();await a.locator('#conversationSettingsForm .primary').click();await expect(a.locator('#conversationSettingsDialog')).not.toBeVisible();await expect(a.locator('#archiveCount')).toHaveText('0');await a.locator('#activeConversations').click();await expect(a.locator('#convs')).toContainText(name);await a.locator('#send').click();await expect(b.locator('#messages')).toContainText('Saved archive draft');
  }finally{await ca.close();await cb.close();}
 });
+
+test('encrypted raster previews reject disguised SVG and clear on automatic lock',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser),a=await ca.newPage(),b=await cb.newPage();
+ try{
+  await login(a,newPrivateKey(),true);await login(b,newPrivateKey(),true);const name='Pictures '+Date.now();await room(a,name,true);await room(b,name,true);
+  const png=await a.evaluate(()=>{const canvas=document.createElement('canvas');canvas.width=2;canvas.height=2;const ctx=canvas.getContext('2d');ctx.fillStyle='green';ctx.fillRect(0,0,2,2);return canvas.toDataURL('image/png').split(',')[1];});
+  await a.locator('#fileInput').setInputFiles({name:'photo.png',mimeType:'image/png',buffer:Buffer.from(png,'base64')});const photo=b.locator('.message').filter({hasText:'photo.png'});await expect(photo).toBeVisible();await photo.getByRole('button',{name:'Preview image'}).click();await expect(b.locator('#imagePreviewDialog')).toBeVisible();await expect.poll(()=>b.locator('#previewImage').evaluate(i=>i.naturalWidth)).toBe(2);await b.locator('#imagePreviewDialog [data-close]').click();await expect(b.locator('#previewImage')).not.toHaveAttribute('src');
+  await a.locator('#fileInput').setInputFiles({name:'disguised.png',mimeType:'image/png',buffer:Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="window.pwned=1"></svg>')});const fake=b.locator('.message').filter({hasText:'disguised.png'});await expect(fake).toBeVisible();await fake.getByRole('button',{name:'Preview image'}).click();await expect(b.locator('#notice')).toHaveText('Image preview supports static PNG and JPEG only');await expect(b.locator('#imagePreviewDialog')).not.toBeVisible();expect(await b.evaluate(()=>window.pwned)).toBeUndefined();
+  await b.locator('#settings').click();await b.locator('#autoLockMinutes').selectOption('1');await b.locator('#settingsDialog [data-close]').click();await photo.getByRole('button',{name:'Preview image'}).click();await expect(b.locator('#imagePreviewDialog')).toBeVisible();await b.clock.install();await b.clock.fastForward(61000);await expect(b.locator('#login')).toBeVisible();await expect(b.locator('#imagePreviewDialog')).not.toBeVisible();await expect(b.locator('#previewImage')).not.toHaveAttribute('src');
+ }finally{await ca.close();await cb.close();}
+});
+
+test('cancelling an encrypted upload never creates an attachment message',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser),a=await ca.newPage(),b=await cb.newPage();let release;const gate=new Promise(r=>release=r);let started;const observed=new Promise(r=>started=r);
+ try{
+  await login(a,newPrivateKey());await login(b,newPrivateKey());const name='Cancel '+Date.now();await room(a,name);await room(b,name);
+  await a.route('**/api/v2/file/*',async route=>{if(route.request().method()!=='PUT')return route.continue();expect(route.request().postDataBuffer().includes(Buffer.from('PRIVATE_UPLOAD_CONTENT'))).toBe(false);started();await gate;await route.abort().catch(()=>{});});
+  await a.locator('#fileInput').setInputFiles({name:'cancelled.txt',mimeType:'text/plain',buffer:Buffer.from('PRIVATE_UPLOAD_CONTENT')});await observed;await expect(a.locator('#transferPanel')).toBeVisible();await expect(a.locator('#transferLabel')).toContainText('Uploading encrypted attachment');await a.locator('#cancelTransfer').click();release();await expect(a.locator('#transferPanel')).not.toBeVisible();await expect(a.locator('#notice')).toHaveText('Cancelled');
+  await send(a,'After cancelled upload');await expect(b.locator('#messages')).toContainText('After cancelled upload');await expect(b.locator('.file-card')).toHaveCount(0);await expect(a.locator('.file-card')).toHaveCount(0);
+ }finally{release();await ca.close();await cb.close();}
+});

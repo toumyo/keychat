@@ -94,3 +94,9 @@ Auto-lock is off by default and requires a saved vault. Its per-identity interva
 ## Archive state (v2.2.4)
 
 Archiving is a local organization flag inside the encrypted conversation snapshot, defaulting to false when restoring older versions. It does not leave a room, alter membership/key state, pause outbox delivery, change retention or revoke AI access. Archive unread counts are session-local and omit muted conversations. The AI conversation DTO includes archived so assistants can distinguish the UI organization state while retaining the same explicit conversation allowlist.
+
+## Attachment preview and cancellation (v2.2.6)
+
+Preview is opt-in per image. The client bounds streamed ciphertext before allocation, authenticates AES-GCM, validates the original length and inspects PNG/JPEG headers before creating a raster Blob URL. Dimensions are limited to 4096 per side; animated PNG and active formats are refused. The browser still performs image decoding. Plaintext preview data exists in browser memory; close/lock revokes the preview URL, without claiming guaranteed memory erasure. EXIF is not stripped.
+
+Transfer progress measures ciphertext bytes; encryption/decryption stages are indeterminate. Cancellation aborts network transfers and suppresses message creation before outbox handoff. Once handoff begins, cancel is disabled; it is not message recall. Uploaded orphan ciphertext expires normally. TTL never removes copies recipients already downloaded.

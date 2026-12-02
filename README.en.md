@@ -93,3 +93,9 @@ Archive or restore a conversation in Conversation settings. Active and Archived 
 ## v2.2.5 AI contract and delivery status
 
 AI clients can query their own message delivery metadata with get_message_status under an existing send grant. Unknown status never implies failure; device receipt is not reading or receipt by every group member. The authenticated /v1/openapi.json endpoint and docs/openapi.json describe the HTTP contract; CI checks the generated document against runtime tool schemas. Restart local bridge/MCP processes when upgrading.
+
+## v2.2.6 Attachment experience
+
+Click to preview authenticated static PNG/JPEG images, limited to 4096 pixels per side. Transfers show progress and can be cancelled before the attachment enters the message outbox. Closing or locking releases the preview URL. HTML/SVG remain download-only. The 10 MiB / 24-hour limits remain; resumable uploads, voice messages and EXIF removal are not implemented. Cancelled uploads may leave ciphertext until TTL cleanup; expiry cannot erase downloaded copies.
+
+See [CHANGELOG](CHANGELOG.md) and [GitHub Releases](https://github.com/toumyo/keychat/releases) for each version.

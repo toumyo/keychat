@@ -73,7 +73,7 @@ test('local bridge and MCP enforce credentials, browser origin, scopes and revoc
 test('staging configuration rejects production resource reuse',async()=>{
  const {buildConfig}=await import('../scripts/production-config.mjs');
  const production={TURNSTILE_SITE_KEY:'production-widget',R2_BUCKET:'keychat-ciphertext'};
- assert.equal(buildConfig(production).config.vars.RELEASE,'2.2.5');
+ assert.equal(buildConfig(production).config.vars.RELEASE,'2.2.6');
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'production-widget'}),/reuse/);
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-ciphertext'}),/reuse/);
  const {config}=buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-staging-ciphertext'});
@@ -127,4 +127,24 @@ test('AI delivery queries expose only own metadata under send scope and honor re
  await assert.rejects(sdk.execute('get_message_status',{conversationId:'room:other',messageId:id}),/not authorized/);
  c.history=true;c.retention=1;message.ts=Date.now()-2*86400000;assert.equal((await sdk.execute('get_message_status',{conversationId:c.id,messageId:id})).status,'unknown');
  sdk.revoke();await assert.rejects(sdk.execute('get_message_status',{conversationId:c.id,messageId:pending}),/revoked/);
+});
+
+test('image preview rejects active content, oversized dimensions and malformed JPEG headers',async()=>{
+ const {imageInfo}=await import('../src/client/files.js');
+ const png=Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=','base64'));
+ assert.deepEqual(imageInfo(png),{mime:'image/png',width:1,height:1});const big=png.slice();new DataView(big.buffer).setUint32(16,100000);assert.throws(()=>imageInfo(big),/too large/);
+ for(const value of ['<svg onload="alert(1)"></svg>','<html><script>alert(1)</script></html>'])assert.throws(()=>imageInfo(new TextEncoder().encode(value)),/static PNG/);
+ assert.throws(()=>imageInfo(Uint8Array.from([255,216,255,192,255,255])),/static PNG/);
+ const jpg=Uint8Array.from([255,216,255,192,0,11,8,0,2,0,3,1,1,17,0,255,217]);assert.deepEqual(imageInfo(jpg),{mime:'image/jpeg',width:3,height:2});
+});
+test('attachment download authenticates before preview and bounds streamed ciphertext',async()=>{
+ const {readAttachment}=await import('../src/client/files.js');const {random,b64,aesKey,enc}=await import('../src/client/crypto.js');
+ const key=random(32),iv=random(12),id='f'.repeat(64),plain=new Uint8Array(4096);new DataView(plain.buffer).setUint32(0,1);plain[4]=42;
+ const ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode('keychat-v2/file/'+id)},await aesKey(key),plain)),m={fileId:id,key:b64(key),iv:b64(iv),size:1,expires:Date.now()+10000};const original=globalThis.fetch;
+ try{
+  globalThis.fetch=async()=>new Response(ct);assert.deepEqual(await readAttachment(m),Uint8Array.of(42));
+  const corrupted=ct.slice();corrupted[20]^=1;globalThis.fetch=async()=>new Response(corrupted);await assert.rejects(readAttachment(m),/authentication/);
+  globalThis.fetch=async()=>new Response(new Uint8Array(LIMITS.maxFile+4096+17));await assert.rejects(readAttachment(m),/size/);
+  const controller=new AbortController();controller.abort();await assert.rejects(readAttachment(m,{signal:controller.signal}),{name:'AbortError'});
+ }finally{globalThis.fetch=original;}
 });

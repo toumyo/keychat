@@ -92,3 +92,9 @@ v2 是自定义协议实现，尚未经过独立密码学审计，也不与 Sign
 v1 房间、会话和密文与 v2 不兼容；v1 API 返回 426。升级后所有客户端需刷新并重新建立会话。详细保证和存储清单见 [协议说明](docs/PROTOCOL.md)，漏洞请遵循 [SECURITY.md](SECURITY.md)。
 
 License: see [LICENSE](LICENSE) (BSD-style terms; original attribution retained).
+
+## v2.2.6 附件体验
+
+支持点击预览静态 PNG/JPEG（每边不超过 4096 像素），解密并验证实际格式后才显示。上传和下载显示传输进度，可在附件交给消息发件箱前取消；关闭预览或锁定会释放预览地址。HTML/SVG 只提供下载。文件仍限制 10 MiB、24 小时有效，尚未提供分片续传、语音消息或 EXIF 清理。取消可能留下待 TTL 清理的密文；到期不能删除对方已经下载的文件。
+
+逐版变化见 [更新日志](CHANGELOG.md) 和 [GitHub Releases](https://github.com/toumyo/keychat/releases)。
