@@ -1,4 +1,14 @@
 const messages = {
+"Unfinished upload":{"zh": "未完成上传", "ja": "未完了のアップロード"},
+"Resume with original file":{"zh": "选择原文件续传", "ja": "元ファイルを選んで再開"},
+"Discard upload":{"zh": "放弃上传", "ja": "アップロードを破棄"},
+"Saved vault required across reloads. Expires after 24h; discard does not extend or delete server ciphertext immediately.":{"zh": "刷新后续传需保存密钥库。24 小时到期，放弃不会延长期限或立即删除服务器密文。", "ja": "再読み込み後の再開には保管庫が必要です。24時間で期限切れになります。破棄しても期限は延長されず、サーバーの暗号文は即時削除されません。"},
+"Invalid or expired upload":{"zh": "上传任务无效或已过期", "ja": "アップロードが無効、または期限切れです"},
+"Choose the exact original file to resume":{"zh": "请选择完全相同的原文件续传", "ja": "再開するには同じ元ファイルを選択してください"},
+"Invalid attachment part":{"zh": "附件分片无效", "ja": "添付の分割データが無効です"},
+"Attachment part authentication failed":{"zh": "附件分片完整性验证失败", "ja": "添付の分割データの認証に失敗しました"},
+"Invalid attachment manifest":{"zh": "附件清单无效", "ja": "添付のマニフェストが無効です"},
+
 "Edit or retract":{"zh": "编辑或撤回", "ja": "編集または取り消し"},
 "Message retracted":{"zh": "消息已撤回", "ja": "メッセージは取り消されました"},
 "Edited":{"zh": "已编辑", "ja": "編集済み"},

@@ -1,3 +1,4 @@
+import { uploadParts } from './file-parts.js';
 import { acceptMessageChange,applyMessageChange,changeKey } from './message-changes.js';
 import { messagePage } from './message-page.js';
 import QRCode from 'qrcode';
@@ -24,7 +25,7 @@ import { t, setLanguage, localize } from './i18n.js';
 const $ = s=>document.querySelector(s);
 const el = (tag,cls,text)=>{ const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 const short = a=>a.slice(0,6)+'…'+a.slice(-4);
-const S = { priv:null, me:null, vault:null, convs:new Map(), active:null, names:{}, ens:new Map(), inbox:null, config:null, save:Promise.resolve(), invites:new Set(), lock:null, storageFault:false, profile:null, reply:null, privacy:defaultInvitePolicy(), privacyReady:Promise.resolve(false),autoLockMinutes:0,locking:false,showArchived:false,importedArchives:[],contacts:[] };
+const S = { priv:null, me:null, vault:null, convs:new Map(), active:null, names:{}, ens:new Map(), inbox:null, config:null, save:Promise.resolve(), invites:new Set(), lock:null, storageFault:false, profile:null, reply:null, privacy:defaultInvitePolicy(), privacyReady:Promise.resolve(false),autoLockMinutes:0,locking:false,showArchived:false,importedArchives:[],contacts:[],pendingUpload:null };
 const nameOf = a=>S.names[a] || S.contacts.find(c=>c.address===a)?.name || S.ens.get(a) || short(a);
 function toast(text) { $('#notice').textContent = text; $('#notice').hidden = false; clearTimeout(toast.timer); toast.timer = setTimeout(()=>$('#notice').hidden = true,6000); }
 const report = e=>toast(t(e?.message || String(e)));
@@ -46,7 +47,7 @@ async function human(action) {
 }
 function persist() {
   if (!S.priv) return Promise.resolve();
-  const state = JSON.parse(JSON.stringify({ schema:2,address:S.me.address,names:S.names,privacy:S.privacy,autoLockMinutes:S.autoLockMinutes,importedArchives:S.importedArchives,contacts:S.contacts,convs:[...S.convs.values()].map(c=>c.export()) }));
+  const state = JSON.parse(JSON.stringify({ schema:2,address:S.me.address,names:S.names,privacy:S.privacy,autoLockMinutes:S.autoLockMinutes,importedArchives:S.importedArchives,contacts:S.contacts,pendingUpload:S.pendingUpload,convs:[...S.convs.values()].map(c=>c.export()) }));
   const key = S.vault;
   const namesKey = kdf(unhex(S.priv),enc.encode(S.me.address),'local-aliases');
   S.save = S.save.catch(()=>{}).then(async()=>{
@@ -70,7 +71,7 @@ async function login(priv,key = null) {
   S.priv = priv; S.me = me; S.vault = key; S.storageFault=false;S.locking=false;S.autoLockMinutes=key&&LOCK_MINUTES.includes(saved?.autoLockMinutes)?saved.autoLockMinutes:0;
   $('#privInput').value = ''; $('#localPassword').value = ''; $('#login').hidden = true; $('#app').hidden = false;
   $('#meAddr').textContent = me.address; $('#meAvatar').replaceChildren(avatar(me.address));
-  S.importedArchives=importedArchives;S.contacts=contacts;
+  S.importedArchives=importedArchives;S.contacts=contacts;S.pendingUpload=saved?.pendingUpload?.expires>Date.now()?saved.pendingUpload:null;
   S.names = saved?.names || {};S.privacy=saved?.privacy?normalizeInvitePolicy(saved.privacy):defaultInvitePolicy();
   if (!saved) {
     const aliases = localStorage.getItem('keychat.v2.aliases.'+me.address);
@@ -78,6 +79,7 @@ async function login(priv,key = null) {
   }
   connectInbox();await S.privacyReady;if(S.me?.address!==me.address)return;
   for (const data of saved?.convs || []) { const c = Conv.restore(data); S.convs.set(c.id,c); c.connect(); }
+  if(S.pendingUpload){const c=S.convs.get(S.pendingUpload.conversationId),mid=S.pendingUpload.fileId?.slice(0,32);if(c?.logicalSeen.has(S.me.address+':'+mid)||c?.outbox.has(mid))S.pendingUpload=null;}
   S.showArchived=false;S.active = [...S.convs.values()].find(c=>!c.archived)?.id || null;
   if (S.active) document.body.classList.add('chatting');
   idleLock.configure(S.autoLockMinutes);$('#autoLockMinutes').value=String(S.autoLockMinutes);render();if(pendingContact){const address=pendingContact;pendingContact=null;if(address!==S.me.address){$('#dmAddr').value=address;$('#dmDialog').showModal();}}
@@ -91,7 +93,7 @@ async function logout() {
   for (const c of S.convs.values()) {clearInterval(c.flushTimer);c.sock?.close();} S.inbox?.close();
   try { await persist(); } catch(error) { report(error); }
   for (const d of document.querySelectorAll('dialog[open]')) d.close();
-  S.convs.clear(); S.inbox = null; S.priv = null; S.me = null; S.vault = null; S.active = null; S.names = {};S.importedArchives=[];S.contacts=[];S.privacy=defaultInvitePolicy(); S.ens.clear(); S.invites.clear(); S.lock?.(); S.lock = null;
+  S.convs.clear(); S.inbox = null; S.priv = null; S.me = null; S.vault = null; S.active = null; S.names = {};S.importedArchives=[];S.contacts=[];S.pendingUpload=null;S.privacy=defaultInvitePolicy(); S.ens.clear(); S.invites.clear(); S.lock?.(); S.lock = null;
   $('#invites').replaceChildren(); $('#messages').replaceChildren(); $('#privateBackup').textContent = ''; $('#app').hidden = true; $('#login').hidden = false;
   document.body.classList.remove('chatting');S.locking=false;S.autoLockMinutes=0;S.showArchived=false;document.title='KeyChat'; renderVault();
 }
@@ -363,7 +365,8 @@ function conversationView(archived){
  render();
 }
 let queued = false;
-function render() { if (queued) return; queued = true; requestAnimationFrame(()=>{ queued = false; draw(); }); }
+function render() {
+  renderResumeUpload(); if (queued) return; queued = true; requestAnimationFrame(()=>{ queued = false; draw(); }); }
 function draw() {
   if (!S.me||S.locking) return;
   const archived=[...S.convs.values()].filter(c=>c.archived),unread=archived.reduce((n,c)=>n+(c.muted?0:c.unread),0);
@@ -480,15 +483,16 @@ async function startVoice(){
  const recording=voice=new VoiceRecorder({changed:phase=>{if(voice!==recording)return;$('#voiceState').textContent=t(phase);$('#voiceStop').disabled=phase!=='Recording voice';},ready:blob=>{if(voice!==recording||S.locking||S.me?.address!==owner)return;voiceBlob=blob;voiceURL=URL.createObjectURL(blob);$('#voicePlayer').src=voiceURL;$('#voicePlayer').hidden=false;$('#voiceState').textContent=t('Review before sending');$('#voiceSend').disabled=false;$('#voiceStop').disabled=true;},failed:error=>{if(voice!==recording)return;$('#voiceDialog').close();report(error);}});
  try{await recording.start();}catch(error){if(voice===recording)$('#voiceDialog').close();throw error;}
 }
+function renderResumeUpload(){const plan=S.pendingUpload;$('#resumeUploadPanel').hidden=!plan||!S.me||S.locking;if(plan)$('#resumeUploadName').textContent=plan.name;$('#resumeUpload').disabled=$('#discardUpload').disabled=!!transfer;}
 let transfer=null,previewURL=null;
 function clearPreview(){if(previewURL)URL.revokeObjectURL(previewURL);previewURL=null;$('#previewImage').removeAttribute('src');$('#previewImage').alt='';$('#previewName').textContent='';}
-function cancelTransfer(){transfer?.controller.abort();transfer=null;$('#transferPanel').hidden=true;}
+function cancelTransfer(){transfer?.controller.abort();transfer=null;$('#transferPanel').hidden=true;renderResumeUpload();}
 async function attachmentTask(task){
  if(!S.me||S.locking)return;if(transfer)throw new Error(t('Finish or cancel the current transfer first'));
- const operation={controller:new AbortController(),owner:S.me.address};transfer=operation;$('#cancelTransfer').disabled=false;$('#transferPanel').hidden=false;
+ const operation={controller:new AbortController(),owner:S.me.address};transfer=operation;renderResumeUpload();$('#cancelTransfer').disabled=false;$('#transferPanel').hidden=false;
  const guard=()=>{checkCancelled(operation.controller.signal);if(transfer!==operation||S.me?.address!==operation.owner||S.locking)throw new DOMException('Cancelled','AbortError');};
  const options={signal:operation.controller.signal,onProgress:({phase,loaded,total})=>{if(transfer!==operation)return;$('#transferLabel').textContent=t(phase)+(total?' · '+Math.min(100,Math.floor(loaded/total*100))+'%':'');if(total)$('#transferProgress').value=loaded/total;else $('#transferProgress').removeAttribute('value');}};
- try{await task(options,guard);}catch(error){if(error.name==='AbortError'){if(S.me&&!S.locking)toast(t('Cancelled'));}else throw error;}finally{if(transfer===operation){transfer=null;$('#transferPanel').hidden=true;}}
+ try{await task(options,guard);}catch(error){if(error.name==='AbortError'){if(S.me&&!S.locking)toast(t('Cancelled'));}else throw error;}finally{if(transfer===operation){transfer=null;$('#transferPanel').hidden=true;renderResumeUpload();}}
 }
 const idleLock=new IdleLock(()=>{logout().catch(report);});
 setInterval(()=>idleLock.check(),1000);
@@ -560,7 +564,13 @@ function bind() {
   $('#text').onkeydown = e=>{ if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#sendForm').requestSubmit(); } };
   $('#emoji').onclick = ()=>{ $('#text').value += ' 😊'; $('#text').focus(); };
   $('#mention').onclick = ()=>{ $('#membersDialog').showModal(); const c = S.convs.get(S.active); const a = [...c.members.keys()].find(x=>x !== S.me.address); if (a) { $('#text').value += '@'+a+' '; $('#membersDialog').close(); $('#text').focus(); } };
-  $('#attach').onclick = ()=>$('#fileInput').click(); $('#fileInput').onchange = run(async()=>{ const c = S.convs.get(S.active),file = $('#fileInput').files[0]; if (!c || !file) return; $('#fileInput').value='';await attachmentTask(async(options,guard)=>{const source=$('#cleanImageMetadata').checked&&canPreview({mime:file.type,name:file.name})?await cleanImage(file,options):file;guard();const payload=await uploadFile(c,source,options);guard();if(S.convs.get(c.id)!==c)throw new Error(t('Conversation unavailable'));$('#cancelTransfer').disabled=true;$('#transferLabel').textContent=t('Sending attachment');await c.sendPayload(payload,guard);}); });
+  $('#resumeUpload').onclick=()=>{const c=S.convs.get(S.pendingUpload?.conversationId);if(!c)return report(new Error(t('Conversation unavailable')));activate(c.id);$('#fileInput').click();};
+  $('#discardUpload').onclick=run(async()=>{if(transfer)return;S.pendingUpload=null;await persist();renderResumeUpload();});
+  $('#attach').onclick = ()=>$('#fileInput').click(); $('#fileInput').onchange = run(async()=>{
+   const plan=S.pendingUpload,c=S.convs.get(plan?.conversationId||S.active),file=$('#fileInput').files[0];$('#fileInput').value='';if(!c||!file)return;
+   const cleaned=plan?plan.cleaned:$('#cleanImageMetadata').checked&&canPreview({mime:file.type,name:file.name});
+   await attachmentTask(async(options,guard)=>{const source=cleaned?await cleanImage(file,options):file;guard();const payload=await uploadParts(c,source,{...options,resume:plan,savePlan:async value=>{guard();S.pendingUpload={...value,conversationId:c.id,cleaned};await persist();guard();renderResumeUpload();}});guard();if(S.convs.get(c.id)!==c)throw new Error(t('Conversation unavailable'));$('#cancelTransfer').disabled=true;$('#transferLabel').textContent=t('Sending attachment');await c.sendPayload(payload,guard);guard();if(S.pendingUpload?.fileId===payload.fileId){S.pendingUpload=null;await persist();}renderResumeUpload();});
+  });
   $('#members').onclick = ()=>$('#membersDialog').showModal();
   $('#leave').onclick = run(async()=>{ const c = S.convs.get(S.active); if (!c) return;if(c.kind==='dm'&&S.privacy.mode==='known')await savePrivacy({...S.privacy,allowed:S.privacy.allowed.filter(a=>a!==c.peer)}); if (c.online) await c.control('leave'); c.sock.close();clearInterval(c.flushTimer); S.convs.delete(c.id); S.active = [...S.convs.values()].find(x=>x.archived===S.showArchived)?.id || null; await persist(); render(); });
   $('#safety').onclick = ()=>{ const c = S.convs.get(S.active); if (!c?.peerPub) return toast(t('Waiting for the other person')); $('#safetyCode').textContent = safetyCode(S.me.pubkey,c.peerPub); $('#safetyPeer').textContent = c.peer; $('#safetyDialog').showModal(); };

@@ -1,3 +1,6 @@
+import { FILE_MAX_PARTS,FILE_MAX_CIPHER_PART,boundedBody } from './shared/file-parts.js';
+import { sha256 } from '@noble/hashes/sha256';
+import { hex } from './shared/eth.js';
 import { LIMITS } from './shared/protocol.js';
 const enc = new TextEncoder();
 const base64url = b => btoa(String.fromCharCode(...b)).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
@@ -39,17 +42,41 @@ export class FileObject {
     if (action === 'prepare') {
       if (!this.env.FILES_BUCKET) return json({ error:'Files not configured' },503);
       const id = url.searchParams.get('id'), permit = token(), expires = Date.now()+LIMITS.ttl;
-      await this.state.storage.put('file',{ id, permit, expires, uploaded:false });
+      const count=url.searchParams.has('parts')?Number(url.searchParams.get('parts')):null;
+      if(count!==null&&(!Number.isInteger(count)||count<1||count>FILE_MAX_PARTS))return json({error:'Invalid part count'},400);
+      await this.state.storage.put('file',{ id, permit, expires, uploaded:false,...(count===null?{}:{count,parts:{}}) });
       await this.state.storage.setAlarm(expires);
       return json({ id, permit, expires });
     }
     const f = await this.state.storage.get('file');
     if (!f || f.expires <= Date.now()) return json({ error:'Expired file' },404);
+    if(f.count){
+      const authorized=request.headers.get('Authorization')==='Bearer '+f.permit;
+      if(action==='status'&&request.method==='GET')return authorized?json({expires:f.expires,complete:f.uploaded,parts:f.parts}):json({error:'Invalid upload permit'},403);
+      if(action==='complete'&&request.method==='POST'){
+        if(!authorized)return json({error:'Invalid upload permit'},403);
+        if(Object.keys(f.parts).length!==f.count)return json({error:'Missing parts'},409);
+        await this.state.storage.put('file',{...f,uploaded:true});return json({ok:true});
+      }
+      const index=Number(url.searchParams.get('index'));if(!url.searchParams.has('index')||!Number.isInteger(index)||index<0||index>=f.count)return json({error:'Invalid part'},400);
+      const key=f.id+'/part-'+index;
+      if(action==='part-upload'&&request.method==='PUT'){
+        if(!authorized)return json({error:'Invalid upload permit'},403);
+        const n=Number(request.headers.get('Content-Length'));if(!Number.isInteger(n)||n<16||n>FILE_MAX_CIPHER_PART)return json({error:'Invalid size'},413);
+        let bytes;try{bytes=await boundedBody(request,n);}catch{return json({error:'Invalid size'},413);}if(bytes.length!==n)return json({error:'Invalid size'},400);
+        const hash=hex(sha256(bytes));if(f.parts[index])return f.parts[index].hash===hash?json({ok:true}):json({error:'Part is immutable'},409);
+        if(f.uploaded)return json({error:'Upload complete'},409);
+        await this.env.FILES_BUCKET.put(key,bytes,{customMetadata:{expires:String(f.expires)},httpMetadata:{contentType:'application/octet-stream'}});
+        await this.state.storage.put('file',{...f,parts:{...f.parts,[index]:{hash,size:n}}});return json({ok:true});
+      }
+      if(action==='part-download'&&request.method==='GET'&&f.uploaded){const object=await this.env.FILES_BUCKET.get(key);if(!object)return json({error:'Not found'},404);return new Response(object.body,{headers:{'Content-Type':'application/octet-stream','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Disposition':'attachment'}});}
+      return json({error:'Not found'},404);
+    }
     if (action === 'upload' && request.method === 'PUT') {
       if (request.headers.get('Authorization') !== 'Bearer '+f.permit || f.uploaded) return json({ error:'Invalid upload permit' },403);
       const n = Number(request.headers.get('Content-Length'));
       if (!Number.isInteger(n) || n < 16 || n > LIMITS.maxFile + 8192) return json({ error:'File too large' },413);
-      const bytes = await request.arrayBuffer(); if (bytes.byteLength !== n) return json({ error:'Invalid size' },400);
+      let bytes;try{bytes=await boundedBody(request,n);}catch{return json({error:'Invalid size'},413);} if (bytes.byteLength !== n) return json({ error:'Invalid size' },400);
       await this.env.FILES_BUCKET.put(f.id,bytes,{ customMetadata:{ expires:String(f.expires) }, httpMetadata:{ contentType:'application/octet-stream' } });
       await this.state.storage.put('file',{ ...f, uploaded:true, permit:null }); return json({ ok:true });
     }
@@ -60,5 +87,5 @@ export class FileObject {
     return json({ error:'Not found' },404);
   }
   alarm() { const task = this.tail.then(()=>this.expire()); this.tail = task.catch(()=>{}); return task; }
-  async expire() { const f = await this.state.storage.get('file'); if (f) await this.env.FILES_BUCKET?.delete(f.id); await this.state.storage.deleteAll(); }
+  async expire() { const f = await this.state.storage.get('file'); if(f?.count){for(let i=0;i<f.count;i++)await this.env.FILES_BUCKET?.delete(f.id+'/part-'+i);}else if(f)await this.env.FILES_BUCKET?.delete(f.id); await this.state.storage.deleteAll(); }
 }
