@@ -1,3 +1,4 @@
+import {canPreviewVideo,previewVideo} from './video-preview.js';
 import {MAX_ADMISSION_CHANGES,initialAdmission,admitted,managesGroup,admissionDigest,admissionMessage,verifyAdmissionHistory} from '../shared/group-admission.js';
 import {initialRoles,roleDigest,roleMessage,verifyRoleHistory,canRemoveMember} from '../shared/group-roles.js';
 import { uploadParts } from './file-parts.js';
@@ -92,7 +93,7 @@ async function login(priv,key = null) {
   idleLock.configure(S.autoLockMinutes);$('#autoLockMinutes').value=String(S.autoLockMinutes);render();if(pendingContact){const address=pendingContact;pendingContact=null;if(address!==S.me.address){$('#dmAddr').value=address;$('#dmDialog').showModal();}}
 }
 async function logout() {
-  if(S.locking||!S.me)return;S.locking=true;idleLock.stop();cancelTransfer();clearPreview();clearVoice();clearAudio();
+  if(S.locking||!S.me)return;S.locking=true;idleLock.stop();cancelTransfer();clearPreview();clearVoice();clearAudio();clearVideo();
   // Hide sensitive UI and revoke live capabilities before waiting for disk I/O.
   $('#app').hidden=true;for(const d of document.querySelectorAll('dialog[open]'))d.close();
   $('#contactList').replaceChildren();$('#contactName').value='';$('#contactAddress').value='';clearHistoryBackupUI();$('#privateBackup').textContent='';$('#text').value='';$('#messages').replaceChildren();
@@ -434,7 +435,7 @@ function draw() {
     if (!mine && c.kind === 'room') body.append(el('small','sender',nameOf(m.from)));
     const bubble = el('div','bubble');
     if(m.retracted){bubble.textContent=t('Message retracted');}
-    else if (m.type === 'file') { const b = el('button','file-card','↧ '+m.name+' · '+Math.ceil(m.size/1024)+' KB'); b.onclick = run(()=>attachmentTask(options=>downloadFile(m,options)));bubble.append(b);if(canPreview(m)){const preview=el('button','text-button',t('Preview image'));preview.onclick=run(()=>attachmentTask(async(options,guard)=>{const image=await previewFile(m,options);guard();clearPreview();previewURL=URL.createObjectURL(image.blob);$('#previewImage').src=previewURL;$('#previewImage').alt=m.name;$('#previewName').textContent=m.name;$('#imagePreviewDialog').showModal();}));bubble.append(preview);} if(m.voice===true){const play=el('button','text-button',t('Play voice message'));play.onclick=run(()=>attachmentTask(async(options,guard)=>{const raw=await readAttachment(m,options);try{const mime=audioType(raw);guard();clearAudio();audioURL=URL.createObjectURL(new Blob([raw],{type:mime}));$('#audioPlayer').src=audioURL;$('#audioPreviewDialog').showModal();}finally{raw.fill(0);}}));bubble.append(play);}bubble.append(el('small','',t('Encrypted attachment · expires in 24h'))); }
+    else if (m.type === 'file') { const b = el('button','file-card','↧ '+m.name+' · '+Math.ceil(m.size/1024)+' KB'); b.onclick = run(()=>attachmentTask(options=>downloadFile(m,options)));bubble.append(b);if(canPreview(m)){const preview=el('button','text-button',t('Preview image'));preview.onclick=run(()=>attachmentTask(async(options,guard)=>{const image=await previewFile(m,options);guard();clearPreview();previewURL=URL.createObjectURL(image.blob);$('#previewImage').src=previewURL;$('#previewImage').alt=m.name;$('#previewName').textContent=m.name;$('#imagePreviewDialog').showModal();}));bubble.append(preview);} if(canPreviewVideo(m)){const preview=el('button','text-button',t('Preview video'));preview.onclick=run(()=>attachmentTask(async(options,guard)=>{const blob=await previewVideo(m,options);guard();clearVideo();videoURL=URL.createObjectURL(blob);$('#videoPlayer').src=videoURL;$('#videoPreviewName').textContent=m.name;$('#videoPreviewDialog').showModal();}));bubble.append(preview);} if(m.voice===true){const play=el('button','text-button',t('Play voice message'));play.onclick=run(()=>attachmentTask(async(options,guard)=>{const raw=await readAttachment(m,options);try{const mime=audioType(raw);guard();clearAudio();audioURL=URL.createObjectURL(new Blob([raw],{type:mime}));$('#audioPlayer').src=audioURL;$('#audioPreviewDialog').showModal();}finally{raw.fill(0);}}));bubble.append(play);}bubble.append(el('small','',t('Encrypted attachment · expires in 24h'))); }
     else {
       bubble.innerHTML = DOMPurify.sanitize(marked.parse(m.text || '',{ breaks:true, async:false }),{ ALLOWED_TAGS:['p','br','strong','em','del','code','pre','blockquote','ul','ol','li','a'], ALLOWED_ATTR:['href','title'] });
       for (const a of bubble.querySelectorAll('a')) { if (!/^https?:\/\//i.test(a.getAttribute('href') || '')) a.removeAttribute('href'); a.target = '_blank'; a.rel = 'noopener noreferrer'; }
@@ -541,7 +542,8 @@ async function startVoice(){
  try{await recording.start();}catch(error){if(voice===recording)$('#voiceDialog').close();throw error;}
 }
 function renderResumeUpload(){const plan=S.pendingUpload;$('#resumeUploadPanel').hidden=!plan||!S.me||S.locking;if(plan)$('#resumeUploadName').textContent=plan.name;$('#resumeUpload').disabled=$('#discardUpload').disabled=!!transfer;}
-let transfer=null,previewURL=null;
+let transfer=null,previewURL=null,videoURL=null;
+function clearVideo(){const player=$('#videoPlayer');player.pause();player.removeAttribute('src');player.load();if(videoURL)URL.revokeObjectURL(videoURL);videoURL=null;$('#videoPreviewName').textContent='';}
 function clearPreview(){if(previewURL)URL.revokeObjectURL(previewURL);previewURL=null;$('#previewImage').removeAttribute('src');$('#previewImage').alt='';$('#previewName').textContent='';}
 function cancelTransfer(){transfer?.controller.abort();transfer=null;$('#transferPanel').hidden=true;renderResumeUpload();}
 async function attachmentTask(task){
@@ -597,6 +599,9 @@ function bind() {
   $('#generateRecoveryCode').onclick=()=>{$('#backupPassword').value=newRecoveryCode();$('#backupPassword').type='text';};$('#historyExport').onclick=run(()=>historyBackupOperation('export'));$('#historyImport').onclick=run(()=>historyBackupOperation('import'));
   $('#recordVoice').onclick=run(startVoice);$('#voiceStop').onclick=()=>voice?.stop();$('#voiceDialog').addEventListener('close',clearVoice);$('#audioPreviewDialog').addEventListener('close',clearAudio);
   $('#voiceSend').onclick=run(async()=>{const blob=voiceBlob,c=voiceConv;if(!blob||!c)return;const extension=blob.type.includes('mp4')?'m4a':blob.type.includes('ogg')?'ogg':'webm';const file=new File([blob],'voice.'+extension,{type:blob.type});$('#voiceDialog').close();await attachmentTask(async(options,guard)=>{const payload=await uploadFile(c,file,options);guard();if(S.convs.get(c.id)!==c)throw new Error(t('Conversation unavailable'));$('#cancelTransfer').disabled=true;$('#transferLabel').textContent=t('Sending attachment');await c.sendPayload({...payload,voice:true},guard);});});
+  $('#videoPreviewDialog').addEventListener('close',clearVideo);
+  const videoFailure=()=>{if(!videoURL)return;clearVideo();$('#videoPreviewDialog').close();report(new Error('Cannot preview this video. Download the original file.'));};
+  $('#videoPlayer').onerror=videoFailure;$('#videoPlayer').onloadedmetadata=()=>{const p=$('#videoPlayer');if(!p.videoWidth||!p.videoHeight||p.videoWidth>4096||p.videoHeight>4096)videoFailure();};
   $('#cancelTransfer').onclick=cancelTransfer;$('#imagePreviewDialog').addEventListener('close',clearPreview);$('#previewImage').onerror=()=>{clearPreview();$('#imagePreviewDialog').close();report(new Error('Invalid image'));};
   $('#genBtn').onclick = ()=>{ $('#privInput').value = newPrivateKey(); $('#loginHint').textContent = t('Back up this private key before continuing.'); };
   $('#showKey').onclick = ()=>$('#privInput').type = $('#privInput').type === 'password' ? 'text' : 'password';

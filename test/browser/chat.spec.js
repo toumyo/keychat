@@ -336,3 +336,14 @@ test('compressed admission history passes the old 32-action limit and restores',
  await a.reload();await a.locator('#localPassword').fill('local-secret-password-123');await a.locator('#unlock').click();await expect(a.locator('#send')).toBeEnabled();await a.locator('#members').click();await expect(a.locator('#groupApprovalBudget')).toHaveText('Approval actions remaining: 94');
  }finally{await ca.close();}
 });
+
+test('encrypted video preview is manual, rejects disguised content and clears on lock',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser),a=await ca.newPage(),b=await cb.newPage();try{
+ await login(a,newPrivateKey());await login(b,newPrivateKey(),true);const name='Video '+Date.now();await room(a,name);await room(b,name);
+ await b.locator('#settings').click();await b.locator('#autoLockMinutes').selectOption('1');await b.locator('#settingsDialog [data-close]').click();
+ await a.locator('#fileInput').setInputFiles('test/fixtures/preview.webm');const clip=b.locator('.message').filter({hasText:'preview.webm'});await expect(clip).toBeVisible();await expect(b.locator('#videoPlayer')).not.toHaveAttribute('src');await clip.getByRole('button',{name:'Preview video',exact:true}).click();await expect(b.locator('#videoPreviewDialog')).toBeVisible();await expect.poll(()=>b.locator('#videoPlayer').evaluate(v=>v.videoWidth)).toBe(160);expect(await b.locator('#videoPlayer').evaluate(v=>v.paused)).toBe(true);
+ await b.locator('#videoPlayer').evaluate(v=>v.play());await expect.poll(()=>b.locator('#videoPlayer').evaluate(v=>v.currentTime)).toBeGreaterThan(0);await b.setViewportSize({width:390,height:844});expect(await b.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await b.screenshot({path:'test-results/video-preview-mobile.png'});await b.locator('#videoPreviewDialog [data-close]').click();await expect(b.locator('#videoPlayer')).not.toHaveAttribute('src');
+ await a.locator('#fileInput').setInputFiles({name:'fake.mp4',mimeType:'video/mp4',buffer:Buffer.from('<svg onload="window.pwned=1"></svg>')});await b.locator('.message').filter({hasText:'fake.mp4'}).getByRole('button',{name:'Preview video',exact:true}).click();await expect(b.locator('#notice')).toHaveText('Video preview supports MP4 and WebM only');await expect(b.locator('#videoPreviewDialog')).toBeHidden();expect(await b.evaluate(()=>window.pwned)).toBeUndefined();
+ await clip.getByRole('button',{name:'Preview video',exact:true}).click();await expect(b.locator('#videoPreviewDialog')).toBeVisible();await b.clock.install();await b.clock.fastForward(61000);await expect(b.locator('#login')).toBeVisible();await expect(b.locator('#videoPreviewDialog')).toBeHidden();await expect(b.locator('#videoPlayer')).not.toHaveAttribute('src');expect(await b.locator('#videoPlayer').evaluate(v=>v.paused)).toBe(true);
+ }finally{await ca.close();await cb.close();}
+});
