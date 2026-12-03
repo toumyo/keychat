@@ -11,7 +11,7 @@ const config=JSON.parse(await readFile(file,'utf8'));if(!Number.isInteger(config
 const origin='http://127.0.0.1:'+config.port;
 const pkg=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'));
 const server=new McpServer({name:'keychat',version:pkg.version},{maxToolInputElements:100});
-function schema(rule){if(rule.type==='integer')return z.number().int().min(rule.minimum).max(rule.maximum);let s=z.string();if(rule.minLength)s=s.min(rule.minLength);if(rule.maxLength)s=s.max(rule.maxLength);if(rule.pattern)s=s.regex(new RegExp(rule.pattern));return s;}
+function schema(rule){if(rule.enum)return z.enum(rule.enum);if(rule.type==='integer')return z.number().int().min(rule.minimum).max(rule.maximum);let s=z.string();if(rule.minLength)s=s.min(rule.minLength);if(rule.maxLength)s=s.max(rule.maxLength);if(rule.pattern)s=s.regex(new RegExp(rule.pattern));return s;}
 async function call(path,body){
  try{const r=await fetch(origin+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+config.apiToken,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(18000)}),value=await r.json();return {isError:!r.ok,content:[{type:'text',text:JSON.stringify(value)}]};}
  catch(error){return {isError:true,content:[{type:'text',text:JSON.stringify({error:error.message})}]};}

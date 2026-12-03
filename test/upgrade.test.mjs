@@ -62,7 +62,7 @@ test('local bridge and MCP enforce credentials, browser origin, scopes and revoc
   assert.equal((await fetch(base+'/v1/call',{method:'POST',headers,body:JSON.stringify({method:'send_message',args:{conversationId:'room:allowed',text:'no',idempotencyKey:'request_123'}})})).status,400);
   const config=join(dir,'config.json');await writeFile(config,JSON.stringify({port:bridge.port,apiToken:bridge.apiToken}),{mode:0o600});
   client=new Client({name:'keychat-test',version:'1.0.0'});transport=new StdioClientTransport({command:process.execPath,args:['scripts/ai-mcp.mjs'],env:{...process.env,KEYCHAT_BRIDGE_CONFIG:config},stderr:'pipe'});await client.connect(transport);
-  const catalog=(await client.listTools()).tools;assert.ok(catalog.some(x=>x.name==='keychat_send_message'));assert.equal(catalog.find(x=>x.name==='keychat_get_message_status').annotations.readOnlyHint,true);
+  const catalog=(await client.listTools()).tools;assert.ok(catalog.some(x=>x.name==='keychat_send_message'));assert.equal(catalog.find(x=>x.name==='keychat_get_message_status').annotations.readOnlyHint,true);assert.deepEqual(catalog.find(x=>x.name==='keychat_search_messages').inputSchema.properties.messageType.enum,['text','file']);assert.ok(catalog.find(x=>x.name==='keychat_search_messages').inputSchema.properties.before);
   const result=await client.callTool({name:'keychat_get_status',arguments:{}});assert.equal(result.isError,false);assert.equal(JSON.parse(result.content[0].text).result.authorized,true);
   await new Promise(resolve=>{browser.once('close',resolve);browser.close();});
   assert.equal((await fetch(base+'/v1/call',{method:'POST',headers,body:JSON.stringify({method:'get_status',args:{}})})).status,400);
@@ -73,7 +73,7 @@ test('local bridge and MCP enforce credentials, browser origin, scopes and revoc
 test('staging configuration rejects production resource reuse',async()=>{
  const {buildConfig}=await import('../scripts/production-config.mjs');
  const production={TURNSTILE_SITE_KEY:'production-widget',R2_BUCKET:'keychat-ciphertext'};
- assert.equal(buildConfig(production).config.vars.RELEASE,'2.3.2');
+ assert.equal(buildConfig(production).config.vars.RELEASE,'2.3.3');
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'production-widget'}),/reuse/);
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-ciphertext'}),/reuse/);
  const {config}=buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-staging-ciphertext'});
@@ -301,4 +301,30 @@ test('approval gate isolates authenticated applicants and persists atomic decisi
  for(let i=0;i<32;i++)await storage.put('join-request:slot'+i,{address:'slot'+i,expires:Date.now()+60000});
  const D=newPrivateKey(),full=socket(D);sockets.push(full);await authenticate(full,D);assert.equal(full.deserializeAttachment().address,null);assert.ok(frames.some(f=>f.recipient===accountOf(D).address&&f.error==='Group request queue full'));
 
+});
+
+test('AI search pages matching retained messages and applies strict scoped filters',async()=>{
+ const a=accountOf(newPrivateKey()).address,b=accountOf(newPrivateKey()).address,now=Date.now();
+ const rows=[
+ {id:'old',from:a,type:'text',text:'needle expired',ts:now-2*86400000},
+ {id:'one',from:a,type:'text',text:'Needle first',ts:now-5000},
+ {id:'two',from:b,type:'text',text:'needle other sender',ts:now-4000},
+ {id:'three',from:a,type:'file',name:'needle.txt',size:5,key:'SECRET',fileId:'SECRET',ts:now-3000},
+ {id:'four',from:a,type:'text',text:'needle edited',edited:true,ts:now-2000},
+ {id:'five',from:a,type:'text',text:'needle retracted',retracted:true,ts:now-1000}];
+ const c={id:'room:allowed',history:true,retention:1,msgs:rows},sdk=new ChatAgentSDK({account:()=>a,conversations:()=>new Map([[c.id,c]]),persist:async()=>{},changed:()=>{}});
+ sdk.authorize({conversationIds:[c.id],scopes:['messages:read']});const args={conversationId:c.id,query:' NEEDLE ',limit:2};
+ const page=await sdk.execute('search_messages',args);assert.deepEqual(page.messages.map(m=>m.id),['three','four']);assert.equal(page.nextCursor,'three');assert.equal(page.contentTrust,'untrusted');assert.equal(page.messages[1].edited,true);assert.ok(!JSON.stringify(page).includes('SECRET'));
+ rows.push({id:'new',from:a,type:'text',text:'needle new',ts:now});
+ const older=await sdk.execute('search_messages',{...args,before:page.nextCursor});assert.deepEqual(older.messages.map(m=>m.id),['one','two']);assert.equal(older.nextCursor,null);
+ const filtered=await sdk.execute('search_messages',{...args,from:a.toLowerCase(),messageType:'text',since:now-5000,until:now-2000});assert.deepEqual(filtered.messages.map(m=>m.id),['one','four']);
+ assert.deepEqual((await sdk.execute('search_messages',{...args,messageType:'file'})).messages.map(m=>m.id),['three']);
+ await assert.rejects(sdk.execute('search_messages',{...args,before:'missing'}),/Cursor/);
+ await assert.rejects(sdk.execute('search_messages',{...args,before:'three',messageType:'text'}),/Cursor/);
+ await assert.rejects(sdk.execute('search_messages',{...args,since:now,until:0}),/time range/);
+ await assert.rejects(sdk.execute('search_messages',{...args,query:'   '}),/empty/);
+ for(const extra of [{messageType:'key'},{since:-1},{until:1.5},{from:'anyone'},{unexpected:true}])assert.throws(()=>validateTool('search_messages',{...args,...extra}),/Invalid/);
+ await assert.rejects(sdk.execute('search_messages',{...args,conversationId:'room:other'}),/authorized/);
+ const read=await sdk.execute('read_messages',{conversationId:c.id});assert.equal(read.messages.find(m=>m.id==='five').retracted,true);assert.equal(read.messages.find(m=>m.id==='five').text,undefined);
+ sdk.revoke();await assert.rejects(sdk.execute('search_messages',args),/revoked/);
 });

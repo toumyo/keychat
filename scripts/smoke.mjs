@@ -4,7 +4,7 @@ const url=new URL(origin);assert.equal(url.protocol,'https:');
 const home=await fetch(origin,{signal:AbortSignal.timeout(15000)});assert.equal(home.status,200);assert.ok(home.headers.get('content-security-policy')?.includes("object-src 'none'"));assert.match(home.headers.get('cache-control'),/no-store/);
 const html=await home.text();for(const id of ['callShare','recordVoice','historyBackup','contactQR','resumeUploadPanel','editMessageDialog','roomApproval','groupAdmissionPanel','retryGroupJoin'])assert.ok(html.includes('id="'+id+'"'));
 const style=await fetch(origin+'/style.css');assert.equal(style.status,200);assert.match(style.headers.get('content-type'),/text\/css/);const css=await style.text();assert.ok(!/<(?:!doctype|html|body)\b/i.test(css));assert.ok(css.includes('.login-screen')&&css.includes('.app-shell'));
-const config=await (await fetch(origin+'/api/v2/config')).json();assert.equal(config.version,2);assert.equal(config.local,false);assert.ok(config.turnstile);assert.equal(config.release,'2.3.2');
+const config=await (await fetch(origin+'/api/v2/config')).json();assert.equal(config.version,2);assert.equal(config.local,false);assert.ok(config.turnstile);assert.equal(config.release,'2.3.3');
 assert.equal((await fetch(origin+'/api/room/test/ws')).status,426);
 assert.equal((await fetch(origin+'/api/v2/room/'+'f'.repeat(64)+'/ws')).status,403);
 assert.equal((await fetch(origin+'/api/v2/config',{headers:{Origin:'https://untrusted.example'}})).status,403);
