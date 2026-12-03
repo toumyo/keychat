@@ -1,5 +1,7 @@
 # 最新交付状态
 
+v2.3.1 已于 2026-12-03 合并 main 并发布，部署提交 `f0bc52b8188d0fcd092e78cd104854473d0af2ff`，Cloudflare 版本 `14fa2fe7-40c2-4c17-a558-3b44b6a25510`。修复 v2.3.0 的 CSS 被 HTML 覆盖导致全站样式失效的问题，恢复三主题、改进首页和手机布局，并加入 CSS 构建检查、真实布局断言与生产样式冒烟。新增签名群角色管理和所有权转移。34 单元、12 集成、22 浏览器场景、PR CI、安全扫描及生产冒烟通过。使用限制见 [群角色指南](GROUP-ROLES.md)。
+
 v2.3.0 已于 2026-12-03 合并 main 并发布至 https://chat.toumyou.com ，部署提交 `3df5a60605f264ac2a5e6dc327f119a57f89ac53`，Cloudflare 版本 `50585363-39d4-4ae6-8bb1-7df20c4b7c78`。32 单元、12 Miniflare 集成、21 浏览器场景、PR/main CI、安全扫描和生产冒烟通过，npm audit 为 0 漏洞。本版包含通话增强、语音、图片元数据清理、历史档案、通讯录/二维码、分页/编辑撤回、分片续传，并修复首次邀请的登录竞态。群角色草稿不在发布范围。见 [v2.3.0 Release](https://github.com/toumyo/keychat/releases/tag/v2.3.0) 和 [使用指南](V2.3.md)。
 
 v2.2.6 已于 2026-12-02 合并 main 并发布至 https://chat.toumyou.com ，Cloudflare 版本 `772288ac-e1de-4060-b7c6-0e8ac4c5e695`，部署代码提交 `f0cd202`。23 项单元测试、12 项 Miniflare 检查、14 项浏览器场景、PR CI、安全扫描及生产冒烟通过，npm audit 为 0 漏洞。新增静态图片预览、附件传输进度与取消，并修复 ws 传递依赖。PR #1/#2 均已合并；逐版变化见 [CHANGELOG](../CHANGELOG.md) 和 [Releases](https://github.com/toumyo/keychat/releases)。
