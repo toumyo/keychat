@@ -1,5 +1,7 @@
 # 最新交付状态
 
+v2.3.3 已于 2026-12-03 合并 main 并发布，部署提交 `f77f7e1c3bd5efe837cd9826f61b7e28ccf9f2d3`，Cloudflare 版本 `2ca45ec9-b98e-4331-842c-f5a39ba3f254`。修复 AI 搜索分页，增加发送者、消息类型和时间筛选，补齐撤回正文过滤及 REST/MCP/OpenAPI 契约。37 单元/安全、12 集成、23 浏览器场景（共 72 项）、PR/main CI、安全扫描和生产冒烟通过。自动部署仍缺专用 CI token，本次通过本机 Wrangler 发布。网页刷新后使用；本机 Bridge/MCP 需重启。详见 [v2.3.3 Release](https://github.com/toumyo/keychat/releases/tag/v2.3.3) 和 [剩余 10 个工作包](REMAINING.md)。
+
 v2.3.2 已于 2026-12-03 合并 main 并发布，部署提交 `c011ee23cba43c26756e2f4053e66eb6ffeecc3e`，Cloudflare 版本 `160482ed-630d-45b5-ad38-caba1df22307`。新增可选入群审批、签名决策核验、待审批身份隔离、申请过期及拒绝冷却，手机审批界面已截图检查。36 单元/安全、12 集成、23 浏览器场景、PR/main CI、安全扫描和生产冒烟通过。每群暂限 32 次审批操作，详见 [入群审批指南](GROUP-ADMISSION.md)。
 
 v2.3.1 已于 2026-12-03 合并 main 并发布，部署提交 `f0bc52b8188d0fcd092e78cd104854473d0af2ff`，Cloudflare 版本 `14fa2fe7-40c2-4c17-a558-3b44b6a25510`。修复 v2.3.0 的 CSS 被 HTML 覆盖导致全站样式失效的问题，恢复三主题、改进首页和手机布局，并加入 CSS 构建检查、真实布局断言与生产样式冒烟。新增签名群角色管理和所有权转移。34 单元、12 集成、22 浏览器场景、PR CI、安全扫描及生产冒烟通过。使用限制见 [群角色指南](GROUP-ROLES.md)。
