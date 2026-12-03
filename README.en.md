@@ -1,5 +1,10 @@
 # KeyChat v2.3
 
+## v2.3.5
+
+Managers can revoke approval for identities outside an approval group. Active and retained offline members are protected; revoked identities must apply again. Refresh all clients before use. See [admission guide](docs/GROUP-ADMISSION.md).
+
+
 ## v2.3.4
 
 Group managers can preapprove a specific chat identity before its first join. Refresh all clients before using invitations. Invitations count toward the existing policy budget and do not send notifications or share room credentials. See [admission guide](docs/GROUP-ADMISSION.md).

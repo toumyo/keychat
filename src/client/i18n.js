@@ -1,4 +1,9 @@
 const messages = {
+"Approved identities outside the group":{"zh":"不在群内的已批准身份","ja":"グループ外の承認済みユーザー"},
+"Revoking requires approval again. Current and retained offline members must use member removal.":{"zh":"撤销后需重新审批。当前成员及保留中的离线成员请使用移除成员功能。","ja":"取り消すと再承認が必要です。現在のメンバーや保持中のオフラインメンバーにはメンバー削除を使用してください。"},
+"Revoke approval":{"zh":"撤销加入资格","ja":"参加承認を取り消す"},
+"Approval cannot be revoked":{"zh":"无法撤销该身份的加入资格","ja":"このユーザーの承認は取り消せません"},
+"Identity is a member; use member removal":{"zh":"该身份已是群成员，请使用移除成员功能","ja":"すでにメンバーです。メンバー削除を使用してください"},
 "Invite by chat address":{"zh":"按聊天地址邀请","ja":"チャットアドレスで招待"},
 "Only this identity can join. Share the room details separately; no notification is sent.":{"zh":"仅指定身份获得加入资格。请另行分享房间信息；不会发送通知。","ja":"指定した本人だけに参加を許可します。ルーム情報は別途共有してください。通知は送信されません。"},
 "Approve invitation":{"zh":"批准邀请","ja":"招待を承認"},
