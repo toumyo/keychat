@@ -328,3 +328,11 @@ test('group approval withholds membership and history until a manager approves',
  await a.locator('#members').click();await a.locator('#groupApprovalEnabled').selectOption('open');await expect(a.locator('#groupAdmissionStatus')).toHaveText('Anyone with the room details can join');await a.locator('#groupApprovalEnabled').selectOption('invite');await expect(a.locator('#groupAdmissionStatus')).toHaveText('This group requires an invitation');await a.setViewportSize({width:390,height:844});expect(await a.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await a.screenshot({path:'test-results/invite-only-mobile.png'});await b.reload();await b.locator('#localPassword').fill('local-secret-password-123');await b.locator('#unlock').click();await expect(b.locator('#send')).toBeEnabled();
  }finally{await ca.close();await cb.close();}
  });
+
+test('compressed admission history passes the old 32-action limit and restores',async({browser})=>{
+ const ca=await context(browser),a=await ca.newPage();try{
+ await login(a,newPrivateKey(),true);await room(a,'Capacity '+Date.now(),true,true);await a.locator('#members').click();
+ for(let i=0;i<34;i++){await a.locator('#groupApprovalEnabled').selectOption(i%2?'approval':'invite');await expect(a.locator('#groupApprovalBudget')).toHaveText('Approval actions remaining: '+(127-i));}
+ await a.reload();await a.locator('#localPassword').fill('local-secret-password-123');await a.locator('#unlock').click();await expect(a.locator('#send')).toBeEnabled();await a.locator('#members').click();await expect(a.locator('#groupApprovalBudget')).toHaveText('Approval actions remaining: 94');
+ }finally{await ca.close();}
+});

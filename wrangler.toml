@@ -8,7 +8,7 @@ run_worker_first = ["/api/*"]
 [version_metadata]
 binding = "VERSION_INFO"
 [vars]
-RELEASE = "2.3.6"
+RELEASE = "2.3.7"
 ENVIRONMENT = "development"
 LOCAL_DEV = "false"
 # Configure TURNSTILE_SITE_KEY before production deployment; admission fails closed otherwise.

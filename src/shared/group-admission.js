@@ -2,7 +2,8 @@ import {sha256} from '@noble/hashes/sha256';
 import {hex,isAddress,toChecksum,recoverPersonal} from './eth.js';
 import {canonical,signedText,sidOK} from './protocol.js';
 import {initialRoles,applyRoleChange,verifyRoleHistory} from './group-roles.js';
-export const MAX_ADMISSION_CHANGES=32;
+import {MAX_ADMISSION_CHANGES,decodeAdmissionHistory} from './admission-codec.js';
+export {MAX_ADMISSION_CHANGES};
 export const managesGroup=(roles,address)=>roles.owner===address||roles.admins.includes(address);
 export const initialAdmission=(owner,mode='open')=>({version:0,mode,approved:[owner],roleVersion:0});
 export const admissionDigest=state=>hex(sha256(new TextEncoder().encode(canonical(state))));
@@ -33,6 +34,7 @@ export function applyAdmissionChange(state,roles,actor,change){
  next.version++;next.roleVersion=roles.version;return next;
 }
 export function verifyAdmissionHistory(history,roleHistory,host,room,known=null){
+ history=decodeAdmissionHistory(history);
  if(!history||!['open','approval'].includes(history.mode)||!Array.isArray(history.changes)||history.changes.length>MAX_ADMISSION_CHANGES)throw new Error('Invalid group approval history');
  verifyRoleHistory(roleHistory,host,room);
  const roleStates=[initialRoles(roleHistory.genesis)];
