@@ -1,5 +1,10 @@
 # KeyChat v2.3
 
+## v2.3.4
+
+Group managers can preapprove a specific chat identity before its first join. Refresh all clients before using invitations. Invitations count toward the existing policy budget and do not send notifications or share room credentials. See [admission guide](docs/GROUP-ADMISSION.md).
+
+
 [中文](README.md) · [Deployment](docs/DEPLOYMENT.md) · [Protocol](docs/PROTOCOL.md) · [Security](SECURITY.md)
 
 End-to-end encrypted chat on Cloudflare Workers and Durable Objects. Live relay is the default; conversations can opt into encrypted offline delivery for up to 24 hours. The server never receives message decryption keys.

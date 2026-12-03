@@ -1,6 +1,6 @@
 {
   "name": "keychat",
-  "version": "2.3.3",
+  "version": "2.3.4",
   "description": "Private end-to-end encrypted chat with local key protection and opt-in offline delivery",
   "private": true,
   "type": "module",

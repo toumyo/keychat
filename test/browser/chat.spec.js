@@ -298,3 +298,12 @@ test('group approval withholds membership and history until a manager approves',
   await a.locator('#groupApprovalEnabled').check();await expect(a.locator('#groupAdmissionStatus')).toHaveText('New members need approval');await c.reload();await c.locator('#localPassword').fill('local-secret-password-123');await c.locator('#unlock').click();await expect(c.locator('#chatStatus')).toContainText('End-to-end encrypted');
  }finally{await ca.close();await cb.close();await cc.close();}
 });
+
+ test('a signed address invitation allows first join without an application',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser),a=await ca.newPage(),b=await cb.newPage(),B=newPrivateKey();
+ try{
+ await login(a,newPrivateKey(),true);await login(b,B,true);const name='Invite '+Date.now();await room(a,name,true,true);
+ await a.locator('#members').click();await a.locator('#groupInviteAddress').fill(accountOf(B).address);await a.locator('#groupInviteSubmit').click();await expect(a.locator('#groupInviteResult')).toContainText('Invitation approved');
+ await room(b,name,true);await b.locator('#members').click();await expect(b.locator('#groupInviteForm')).toBeHidden();await b.locator('#membersDialog [data-close]').click();await a.locator('#membersDialog [data-close]').click();await send(b,'Joined by signed invitation');await expect(a.locator('#messages')).toContainText('Joined by signed invitation');
+ }finally{await ca.close();await cb.close();}
+ });

@@ -73,7 +73,7 @@ test('local bridge and MCP enforce credentials, browser origin, scopes and revoc
 test('staging configuration rejects production resource reuse',async()=>{
  const {buildConfig}=await import('../scripts/production-config.mjs');
  const production={TURNSTILE_SITE_KEY:'production-widget',R2_BUCKET:'keychat-ciphertext'};
- assert.equal(buildConfig(production).config.vars.RELEASE,'2.3.3');
+ assert.equal(buildConfig(production).config.vars.RELEASE,'2.3.4');
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'production-widget'}),/reuse/);
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-ciphertext'}),/reuse/);
  const {config}=buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-staging-ciphertext'});
@@ -298,6 +298,14 @@ test('approval gate isolates authenticated applicants and persists atomic decisi
  const reject={...expired,action:'reject',id:randomId()};assert.ok((await request(owner,A,'group_admission',{change:reject,sig:signPersonal(admissionMessage(host,room,reject),A)})).result);
  assert.equal(await storage.get('join-request:'+c),undefined);assert.ok((await storage.get('join-denied:'+c)).expires>Date.now());
  const declined=socket(C);sockets.push(declined);await authenticate(declined,C);assert.equal(declined.deserializeAttachment().address,null);assert.ok(frames.some(f=>f.recipient===c&&f.error==='Join request declined; try again later'));
+ // A signed invitation works without a pending request and survives a server restart.
+ const E=newPrivateKey(),ee=accountOf(E).address,current=(await storage.get('config')).admission;
+ const invite={...change,action:'invite',target:ee,version:current.version,previous:admissionDigest(current),id:randomId(),ts:Date.now()};
+ assert.match((await request(stranger,C,'group_admission',{change:invite,sig:signPersonal(admissionMessage(host,room,invite),C)})).error,/permission/);
+ assert.ok((await request(owner,A,'group_admission',{change:invite,sig:signPersonal(admissionMessage(host,room,invite),A)})).result);
+ channel=new Channel(state,{});const invited=socket(E);sockets.push(invited);await authenticate(invited,E);assert.equal(invited.deserializeAttachment().address,ee);
+ const afterInvite=(await storage.get('config')).admission,blockedInvite={...invite,target:b,version:afterInvite.version,previous:admissionDigest(afterInvite),id:randomId()};
+ assert.ok((await request(owner,A,'group_admission',{change:blockedInvite,sig:signPersonal(admissionMessage(host,room,blockedInvite),A)})).error);
  for(let i=0;i<32;i++)await storage.put('join-request:slot'+i,{address:'slot'+i,expires:Date.now()+60000});
  const D=newPrivateKey(),full=socket(D);sockets.push(full);await authenticate(full,D);assert.equal(full.deserializeAttachment().address,null);assert.ok(frames.some(f=>f.recipient===accountOf(D).address&&f.error==='Group request queue full'));
 
@@ -328,3 +336,16 @@ test('AI search pages matching retained messages and applies strict scoped filte
  const read=await sdk.execute('read_messages',{conversationId:c.id});assert.equal(read.messages.find(m=>m.id==='five').retracted,true);assert.equal(read.messages.find(m=>m.id==='five').text,undefined);
  sdk.revoke();await assert.rejects(sdk.execute('search_messages',args),/revoked/);
 });
+
+ test('address invitations are signed, scoped and cannot be replayed',async()=>{
+ const {initialAdmission,applyAdmissionChange,admissionDigest,admissionMessage,verifyAdmissionHistory,admitted}=await import('../src/shared/group-admission.js');
+ const {initialRoles}=await import('../src/shared/group-roles.js');
+ const A=newPrivateKey(),B=newPrivateKey(),a=accountOf(A).address,b=accountOf(B).address,roles=initialRoles(a),base=initialAdmission(a,'approval');
+ const change={action:'invite',target:b,mode:null,members:[],version:0,previous:admissionDigest(base),roleVersion:0,id:randomId(),ts:Date.now()};
+ const next=applyAdmissionChange(base,roles,a,change),history={mode:'approval',changes:[{change,sig:signPersonal(admissionMessage('localhost','room',change),A)}]};
+ assert.equal(admitted(next,roles,b),true);assert.deepEqual(verifyAdmissionHistory(history,{genesis:a,changes:[]},'localhost','room'),next);
+ assert.throws(()=>verifyAdmissionHistory(history,{genesis:a,changes:[]},'localhost','other'));
+ assert.throws(()=>applyAdmissionChange(base,roles,b,change),/permission/);
+ assert.throws(()=>applyAdmissionChange(next,roles,a,change),/changed/);
+ assert.throws(()=>applyAdmissionChange(next,roles,a,{...change,version:1,previous:admissionDigest(next)}),/already approved/);
+ });
