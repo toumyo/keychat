@@ -1,4 +1,9 @@
 const messages = {
+"Who can join":{"zh":"谁可以加入","ja":"参加できる人"},
+"Anyone with room details":{"zh":"知道房间信息的任何人","ja":"ルーム情報を知っている人"},
+"Approve join requests":{"zh":"申请后由管理员审批","ja":"参加申請を管理者が承認"},
+"Invited identities only":{"zh":"仅限获邀身份","ja":"招待されたユーザーのみ"},
+"This group requires an invitation":{"zh":"该群仅限邀请，请联系群主或管理员","ja":"このグループには招待が必要です。所有者または管理者に連絡してください"},
 "Approved identities outside the group":{"zh":"不在群内的已批准身份","ja":"グループ外の承認済みユーザー"},
 "Revoking requires approval again. Current and retained offline members must use member removal.":{"zh":"撤销后需重新审批。当前成员及保留中的离线成员请使用移除成员功能。","ja":"取り消すと再承認が必要です。現在のメンバーや保持中のオフラインメンバーにはメンバー削除を使用してください。"},
 "Revoke approval":{"zh":"撤销加入资格","ja":"参加承認を取り消す"},

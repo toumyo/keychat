@@ -1,5 +1,10 @@
 # KeyChat v2.3
 
+## v2.3.6 · 2026-12-03
+
+Owners can select invite-only admission under Members. Managers preapprove chat identities; unapproved identities cannot submit requests. Existing members retain access. Refresh all clients. See [admission guide](docs/GROUP-ADMISSION.md).
+
+
 ## v2.3.5
 
 Managers can revoke approval for identities outside an approval group. Active and retained offline members are protected; revoked identities must apply again. Refresh all clients before use. See [admission guide](docs/GROUP-ADMISSION.md).

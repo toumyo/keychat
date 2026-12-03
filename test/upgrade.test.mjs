@@ -73,7 +73,7 @@ test('local bridge and MCP enforce credentials, browser origin, scopes and revoc
 test('staging configuration rejects production resource reuse',async()=>{
  const {buildConfig}=await import('../scripts/production-config.mjs');
  const production={TURNSTILE_SITE_KEY:'production-widget',R2_BUCKET:'keychat-ciphertext'};
- assert.equal(buildConfig(production).config.vars.RELEASE,'2.3.5');
+ assert.equal(buildConfig(production).config.vars.RELEASE,'2.3.6');
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'production-widget'}),/reuse/);
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-ciphertext'}),/reuse/);
  const {config}=buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-staging-ciphertext'});
@@ -314,6 +314,11 @@ test('approval gate isolates authenticated applicants and persists atomic decisi
  assert.ok(await storage.get('join-request:'+ee));
  const afterInvite=(await storage.get('config')).admission,blockedInvite={...invite,target:b,version:afterInvite.version,previous:admissionDigest(afterInvite),id:randomId()};
  assert.ok((await request(owner,A,'group_admission',{change:blockedInvite,sig:signPersonal(admissionMessage(host,room,blockedInvite),A)})).error);
+ const switchState=(await storage.get('config')).admission,modeChange={...invite,action:'mode',target:null,mode:'invite',members:(await channel.members()).map(m=>m.address),version:switchState.version,previous:admissionDigest(switchState),id:randomId()};
+ assert.ok((await request(owner,A,'group_admission',{change:modeChange,sig:signPersonal(admissionMessage(host,room,modeChange),A)})).result);
+ assert.equal((await storage.list({prefix:'join-request:'})).size,0);
+ const deniedInvite=socket(E);sockets.push(deniedInvite);await authenticate(deniedInvite,E);assert.equal(deniedInvite.deserializeAttachment().address,null);assert.equal(await storage.get('join-request:'+ee),undefined);assert.ok(frames.some(f=>f.recipient===ee&&f.error==='This group requires an invitation'));
+ const only=(await storage.get('config')).admission,open={...modeChange,mode:'approval',version:only.version,previous:admissionDigest(only),id:randomId()};assert.ok((await request(owner,A,'group_admission',{change:open,sig:signPersonal(admissionMessage(host,room,open),A)})).result);
  for(let i=0;i<32;i++)await storage.put('join-request:slot'+i,{address:'slot'+i,expires:Date.now()+60000});
  const D=newPrivateKey(),full=socket(D);sockets.push(full);await authenticate(full,D);assert.equal(full.deserializeAttachment().address,null);assert.ok(frames.some(f=>f.recipient===accountOf(D).address&&f.error==='Group request queue full'));
 
@@ -364,3 +369,13 @@ test('AI search pages matching retained messages and applies strict scoped filte
  assert.throws(()=>applyAdmissionChange(revoked,roles,a,revoke),/changed/);
 
  });
+
+test('invite-only policy preserves approved identities and verifies signed transitions',async()=>{
+ const {initialAdmission,applyAdmissionChange,admissionDigest,admissionMessage,verifyAdmissionHistory,admitted}=await import('../src/shared/group-admission.js');const {initialRoles}=await import('../src/shared/group-roles.js');
+ const A=newPrivateKey(),a=accountOf(A).address,b=accountOf(newPrivateKey()).address,roles=initialRoles(a),base=initialAdmission(a);
+ const change={action:'mode',target:null,mode:'invite',members:[a],version:0,previous:admissionDigest(base),roleVersion:0,id:randomId(),ts:Date.now()},next=applyAdmissionChange(base,roles,a,change);
+ assert.equal(admitted(next,roles,b),false);assert.equal(admitted(next,roles,a),true);
+ const history={mode:'open',changes:[{change,sig:signPersonal(admissionMessage('localhost','room',change),A)}]};assert.deepEqual(verifyAdmissionHistory(history,{genesis:a,changes:[]},'localhost','room'),next);
+ const action={...change,action:'approve',target:b,mode:null,members:[],version:1,previous:admissionDigest(next)};assert.throws(()=>applyAdmissionChange(next,roles,a,action),/Invalid/);assert.equal(admitted(applyAdmissionChange(next,roles,a,{...action,action:'invite'}),roles,b),true);
+ assert.throws(()=>applyAdmissionChange(base,{...roles,admins:[b]},b,change),/Only the group owner/);
+});

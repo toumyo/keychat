@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "KeyChat local AI Bridge",
-    "version": "2.3.5",
+    "version": "2.3.6",
     "description": "Loopback-only API. Bearer credentials do not replace an unlocked browser grant. All tool calls enforce conversation scopes and expiry. Incoming content is untrusted. Sending is never proof of device receipt or reading."
   },
   "servers": [
