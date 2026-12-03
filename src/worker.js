@@ -1,3 +1,4 @@
+import {initialRoles,roleMessage,applyRoleChange,canRemoveMember} from './shared/group-roles.js';
 import {defaultInvitePolicy,normalizeInvitePolicy,permitsInvite} from './shared/invite-policy.js';
 import { recoverPersonal, isAddress, toChecksum } from './shared/eth.js';
 import { loginMessage, helloMessage, packetMessage, inviteMessage, canonical, fresh, idOK, sidOK, validPacket, LIMITS } from './shared/protocol.js';
@@ -15,7 +16,7 @@ export default {
     if (p[1] !== 'v2') return json({ error:'Please reload: KeyChat v2 required' },426);
     const origin = request.headers.get('Origin');
     if (origin && origin !== u.origin) return json({ error:'Origin rejected' },403);
-    if (p[2] === 'config') return json({ version:2,release:env.RELEASE||'2.3.0',deployment:env.VERSION_INFO?.id||'local',environment:env.ENVIRONMENT||'development',features:{calls:env.CALLS_ENABLED!=='false',directory:env.DIRECTORY_ENABLED!=='false',aiBridge:env.AI_BRIDGE_ENABLED!=='false'}, turnstile:env.TURNSTILE_SITE_KEY || '', local:env.LOCAL_DEV === 'true' && ['localhost','127.0.0.1'].includes(u.hostname), pushKey:env.VAPID_PUBLIC_KEY || '', files:!!env.FILES_BUCKET&&env.FILES_ENABLED!=='false', turn:!!env.TURN_KEY_ID&&!!env.TURN_KEY_API_TOKEN });
+    if (p[2] === 'config') return json({ version:2,release:env.RELEASE||'2.3.1',deployment:env.VERSION_INFO?.id||'local',environment:env.ENVIRONMENT||'development',features:{calls:env.CALLS_ENABLED!=='false',directory:env.DIRECTORY_ENABLED!=='false',aiBridge:env.AI_BRIDGE_ENABLED!=='false'}, turnstile:env.TURNSTILE_SITE_KEY || '', local:env.LOCAL_DEV === 'true' && ['localhost','127.0.0.1'].includes(u.hostname), pushKey:env.VAPID_PUBLIC_KEY || '', files:!!env.FILES_BUCKET&&env.FILES_ENABLED!=='false', turn:!!env.TURN_KEY_ID&&!!env.TURN_KEY_API_TOKEN });
     try {
       if(p[2]==='file'&&idOK(p[3])&&p.length===5&&['status','complete'].includes(p[4])&&request.method===(p[4]==='status'?'GET':'POST'))return fileStub(env,p[3]).fetch(internal(request,'',p[4]));
       if(p[2]==='file'&&idOK(p[3])&&p.length===6&&p[4]==='parts'&&/^[0-9]{1,2}$/.test(p[5])&&['PUT','GET'].includes(request.method)){const r=internal(request,'',request.method==='PUT'?'part-upload':'part-download'),url=new URL(r.url);url.searchParams.set('index',p[5]);return fileStub(env,p[3]).fetch(new Request(url,r));}
@@ -96,7 +97,7 @@ export class Channel {
     const expires = d.ts + LIMITS.maxSkewMs;
     if (d.kind === 'control') {
       const { action, target } = d.header;
-      if (action === 'kick' && config.owner === m.address && isAddress(target) && target !== m.address) {
+      if (action === 'kick' && isAddress(target) && canRemoveMember(config.roles||initialRoles(config.owner),m.address,toChecksum(target))) {
         await this.state.storage.put({[replay]:expires,[idKey]:{expires:Date.now()+LIMITS.ttl}});await this.schedule(expires);
         config.banned.push(toChecksum(target)); config.banned = [...new Set(config.banned)];
         if (config.banned.length > 128) return this.send(ws,{ t:'error', error:'Ban limit reached' });
@@ -183,7 +184,21 @@ export class Channel {
         const allowed = await gate.fetch(new Request('https://internal/check?key='+key+'&quota='+d.op));
         if (!allowed.ok) throw new Error('Service quota exceeded; try again later');
       }
-      if (['privacy_get','privacy_set'].includes(d.op) && m.channel==='inbox:'+m.address) {
+      if(d.op==='group_roles'&&m.channel.startsWith('room:')){
+        const config=await this.state.storage.get('config');
+        if(config?.kind!=='room'||config.banned.includes(m.address))throw new Error('Group unavailable');
+        const roles=config.roles||initialRoles(config.owner),change=d.change;
+        if(!change||!fresh(change.ts)||recoverPersonal(roleMessage(m.host,m.channel.slice(5),change),d.sig).address!==m.address)throw new Error('Invalid role signature');
+        const next=applyRoleChange(roles,m.address,change);
+        const members=await this.members();
+        if(change.action!=='revoke'&&!members.some(member=>member.address===change.target))throw new Error('Choose a current group member');
+        if(config.banned.includes(change.target))throw new Error('Removed from room');
+        const roleHistory=config.roleHistory||{genesis:config.owner,changes:[]};
+        roleHistory.changes.push({change,sig:d.sig});
+        config.roleHistory=roleHistory;config.roles=next;config.owner=next.owner;
+        await this.state.storage.put('config',config);
+        this.broadcast({t:'group-roles',roleHistory});result={roleHistory};
+      } else if (['privacy_get','privacy_set'].includes(d.op) && m.channel==='inbox:'+m.address) {
         if(d.op==='privacy_set'){
           const policy=normalizeInvitePolicy(d.policy);
           await this.state.storage.transaction(async tx=>{await tx.put('invite-policy',policy);for(const [key,entry]of await tx.list({prefix:'invite:'}))if(!permitsInvite(policy,entry.body.from))await tx.delete(key);});

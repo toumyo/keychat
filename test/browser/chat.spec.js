@@ -81,7 +81,7 @@ test('saved offline group session resumes after page closure and decrypts queued
  }finally{await ca.close();await cb.close();}
 });
 test('login screenshots and legacy migration never automatically logs in plaintext key',async({browser})=>{
- const c=await context(browser),page=await c.newPage(),key=newPrivateKey();try{await page.goto('/');await page.screenshot({path:'docs/screenshots/login.png'});await page.evaluate(k=>localStorage.setItem('keychat.priv',k),key);await page.reload();await expect(page.locator('#login')).toBeVisible();await page.locator('#migrate').click();await page.locator('#localPassword').fill('migration-password-123');await page.locator('.login-submit').click();await expect(page.locator('#app')).toBeVisible();expect(await page.evaluate(()=>localStorage.getItem('keychat.priv'))).toBeNull();expect(await page.evaluate(()=>JSON.stringify(localStorage))).not.toContain(key);}finally{await c.close();}
+ const c=await context(browser),page=await c.newPage(),key=newPrivateKey();try{await page.goto('/');await expect(page.locator('#login')).toBeVisible();await expect(page.locator('#login')).toHaveCSS('display','grid');await expect(page.locator('#login .login-submit')).toHaveCSS('border-radius','10px');await page.screenshot({path:'docs/screenshots/login.png'});await page.setViewportSize({width:390,height:844});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));await page.screenshot({path:'docs/screenshots/login-mobile.png'});await page.setViewportSize({width:1440,height:960});await page.evaluate(k=>localStorage.setItem('keychat.priv',k),key);await page.reload();await expect(page.locator('#login')).toBeVisible();await page.locator('#migrate').click();await page.locator('#localPassword').fill('migration-password-123');await page.locator('.login-submit').click();await expect(page.locator('#app')).toBeVisible();expect(await page.evaluate(()=>localStorage.getItem('keychat.priv'))).toBeNull();expect(await page.evaluate(()=>JSON.stringify(localStorage))).not.toContain(key);}finally{await c.close();}
 });
 
 test('saved private ratchet resumes offline delivery without reusing the handshake secret',async({browser})=>{
@@ -256,4 +256,25 @@ test('encrypted multipart upload resumes after reload without resending committe
  await a.locator('#fileInput').setInputFiles(file);await observed;await a.locator('#cancelTransfer').click();release();await a.unroute('**/api/v2/file/**');await expect(a.locator('#resumeUploadPanel')).toBeVisible();await expect(b.locator('.file-card')).toHaveCount(0);expect(firstUploads).toBe(1);await a.reload();await a.locator('#localPassword').fill('local-secret-password-123');await a.locator('#unlock').click();await expect(a.locator('#resumeUploadPanel')).toBeVisible();
  await a.route('**/api/v2/file/**',async route=>{if(route.request().method()==='PUT'&&route.request().url().endsWith('/parts/0'))firstUploads++;await route.continue();});await a.locator('#fileInput').setInputFiles({...file,buffer:Buffer.alloc(bytes.length,43)});await expect(a.locator('#notice')).toHaveText('Choose the exact original file to resume');await a.locator('#fileInput').setInputFiles(file);await expect(b.locator('.file-card')).toHaveCount(1);await expect(a.locator('#resumeUploadPanel')).toBeHidden();expect(firstUploads).toBe(1);const pending=b.waitForEvent('download');await b.locator('.file-card').click();const download=await pending;expect(await readFile(await download.path())).toEqual(bytes);
  }finally{release();await ca.close();await cb.close();}
+});
+
+test('group roles grant, revoke, transfer and survive offline restoration',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser),cc=await context(browser),a=await ca.newPage(),b=await cb.newPage(),c=await cc.newPage();
+ const A=newPrivateKey(),B=newPrivateKey(),C=newPrivateKey(),aa=accountOf(A).address,bb=accountOf(B).address,ccc=accountOf(C).address;
+ const row=(page,address)=>page.locator('#membersList .member-row').filter({has:page.locator('[title="'+address+'"]')});
+ try{
+  await login(a,A,true);await login(b,B,true);await login(c,C,true);const name='Roles '+Date.now();await room(a,name,true);await room(b,name,true);await room(c,name,true);
+  await a.locator('#members').click();await b.locator('#members').click();await c.locator('#members').click();
+  await row(a,bb).getByRole('button',{name:'Make administrator',exact:true}).click();await expect(row(b,bb)).toContainText('Administrator');
+  await expect(row(b,aa).getByRole('button',{name:'Remove',exact:true})).toHaveCount(0);await expect(row(b,ccc).getByRole('button',{name:'Remove',exact:true})).toBeVisible();
+  await expect(c.getByRole('button',{name:'Make administrator',exact:true})).toHaveCount(0);
+  await row(a,bb).getByRole('button',{name:'Revoke administrator',exact:true}).click();await expect(row(b,ccc).getByRole('button',{name:'Remove',exact:true})).toHaveCount(0);
+  await row(a,bb).getByRole('button',{name:'Make administrator',exact:true}).click();await expect(row(b,bb)).toContainText('Administrator');
+  await a.setViewportSize({width:390,height:844});expect(await a.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await a.screenshot({path:'test-results/group-roles-mobile.png'});await a.setViewportSize({width:1440,height:960});
+  await row(a,bb).getByRole('button',{name:'Transfer ownership',exact:true}).click();await expect(a.locator('#transferOwnerDialog')).toBeVisible();await a.locator('#transferOwnerDialog [data-close]').click();await expect(row(a,aa)).toContainText('Group owner');
+  await row(a,bb).getByRole('button',{name:'Transfer ownership',exact:true}).click();await a.locator('#confirmTransferOwner').click();await expect(row(b,bb)).toContainText('Group owner');await expect(row(a,aa)).toContainText('Member');
+  await a.reload();await a.locator('#localPassword').fill('local-secret-password-123');await a.locator('#unlock').click();await expect(a.locator('#chatStatus')).toContainText('End-to-end encrypted');await a.locator('#members').click();await expect(row(a,bb)).toContainText('Group owner');await expect(a.getByRole('button',{name:'Make administrator',exact:true})).toHaveCount(0);
+  await row(b,ccc).getByRole('button',{name:'Remove',exact:true}).click();await expect(row(b,ccc)).toHaveCount(0);
+  await a.locator('#membersDialog [data-close]').click();await b.locator('#membersDialog [data-close]').click();await send(b,'After ownership transfer');await expect(a.locator('#messages')).toContainText('After ownership transfer');await expect(c.locator('#messages')).not.toContainText('After ownership transfer');
+ }finally{await ca.close();await cb.close();await cc.close();}
 });

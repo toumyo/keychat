@@ -73,7 +73,7 @@ test('local bridge and MCP enforce credentials, browser origin, scopes and revoc
 test('staging configuration rejects production resource reuse',async()=>{
  const {buildConfig}=await import('../scripts/production-config.mjs');
  const production={TURNSTILE_SITE_KEY:'production-widget',R2_BUCKET:'keychat-ciphertext'};
- assert.equal(buildConfig(production).config.vars.RELEASE,'2.3.0');
+ assert.equal(buildConfig(production).config.vars.RELEASE,'2.3.1');
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'production-widget'}),/reuse/);
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-ciphertext'}),/reuse/);
  const {config}=buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-staging-ciphertext'});
@@ -212,4 +212,44 @@ test('chunk uploads survive reconstruction, reject overwrites and missing parts,
  const req=(action,index,bytes,permit=prepared.permit)=>new Request('https://internal/?action='+action+(index===null?'':'&index='+index),{method:action==='part-upload'?'PUT':action==='complete'?'POST':'GET',headers:{Authorization:'Bearer '+permit,...(bytes?{'Content-Length':String(bytes.length)}:{})},...(bytes?{body:bytes}:{})});
  const bytes=new Uint8Array(32).fill(1);assert.equal((await file.fetch(req('part-upload',0,bytes,'bad'))).status,403);const pair=await Promise.all([file.fetch(req('part-upload',0,bytes)),file.fetch(req('part-upload',0,bytes))]);assert.deepEqual(pair.map(r=>r.status),[200,200]);assert.equal(objects.size,1);assert.equal((await file.fetch(req('part-upload',0,new Uint8Array(32).fill(2)))).status,409);assert.equal((await file.fetch(req('complete',null))).status,409);assert.equal((await file.fetch(req('part-download',0))).status,404);
  file=new FileObject(state,env);assert.equal(Object.keys((await(await file.fetch(req('status',null))).json()).parts).length,1);assert.equal((await file.fetch(req('part-upload',1,bytes))).status,200);assert.equal((await file.fetch(req('complete',null))).status,200);assert.equal((await file.fetch(req('part-download',0))).status,200);assert.equal((await file.fetch(req('complete',null))).status,200);const saved=await storage.get('file');await storage.put('file',{...saved,expires:Date.now()-1});assert.equal((await file.fetch(req('part-download',0))).status,404);await file.alarm();assert.equal(objects.size,0);assert.equal(storage.values.size,0);
+});
+
+test('signed group roles reject forgery, forks, rollback and unauthorized changes',async()=>{
+ const {initialRoles,roleDigest,roleMessage,applyRoleChange,verifyRoleHistory,canRemoveMember}=await import('../src/shared/group-roles.js');
+ const A=newPrivateKey(),B=newPrivateKey(),C=newPrivateKey(),a=accountOf(A).address,b=accountOf(B).address,c=accountOf(C).address,host='localhost',room='a'.repeat(64);
+ const start=initialRoles(a),change=(state,action,target)=>({action,target,version:state.version,previous:roleDigest(state),id:randomId(),ts:Date.now()});
+ const grant=change(start,'grant',b),admin=applyRoleChange(start,a,grant),entry={change:grant,sig:signPersonal(roleMessage(host,room,grant),A)},history={genesis:a,changes:[entry]};
+ assert.deepEqual(verifyRoleHistory(history,host,room,start),admin);
+ assert.equal(canRemoveMember(admin,b,c),true);assert.equal(canRemoveMember(admin,b,a),false);assert.equal(canRemoveMember(admin,a,b),false);assert.equal(canRemoveMember(admin,c,b),false);
+ assert.throws(()=>applyRoleChange(admin,b,change(admin,'transfer',b)),/Only/);
+ assert.throws(()=>applyRoleChange(admin,a,grant),/changed/);
+ assert.throws(()=>verifyRoleHistory(history,host,'b'.repeat(64)),/Only/);
+ assert.throws(()=>verifyRoleHistory({genesis:a,changes:[]},host,room,admin),/saved state/);
+ const forged=structuredClone(history);forged.changes[0].change.target=c;assert.throws(()=>verifyRoleHistory(forged,host,room));
+ const fork=applyRoleChange(start,a,change(start,'grant',c));assert.throws(()=>verifyRoleHistory(history,host,room,fork),/saved state/);
+ const transfer=change(admin,'transfer',b),next=applyRoleChange(admin,a,transfer);history.changes.push({change:transfer,sig:signPersonal(roleMessage(host,room,transfer),A)});
+ assert.deepEqual(verifyRoleHistory(history,host,room,admin),next);assert.equal(next.owner,b);assert.deepEqual(next.admins,[]);
+ assert.throws(()=>applyRoleChange(next,a,change(next,'grant',c)),/Only/);
+});
+
+test('group roles serialize concurrent versions and persist across Channel reconstruction',async()=>{
+ const {Channel}=await import('../src/worker.js');const {initialRoles,roleDigest,roleMessage}=await import('../src/shared/group-roles.js');
+ const keys=[newPrivateKey(),newPrivateKey(),newPrivateKey()],addresses=keys.map(k=>accountOf(k).address),[a,b,c]=addresses,storage=new Storage(),room='c'.repeat(64),host='localhost';
+ const frames=[],sockets=addresses.map(address=>{let attachment={address,channel:'room:'+room,host,hello:{session:randomId()},tokens:64,at:Date.now()};return{deserializeAttachment:()=>attachment,serializeAttachment:v=>attachment=v,send:raw=>frames.push({address,...JSON.parse(raw)}),close:()=>{}};});
+ const state={storage,getWebSockets:()=>sockets};let channel=new Channel(state,{});
+ await storage.put('config',{kind:'room',owner:a,banned:[],revision:1,offline:false});
+ const base=initialRoles(a),make=(action,target,roles=base)=>({action,target,version:roles.version,previous:roleDigest(roles),id:randomId(),ts:Date.now()});
+ const request=async(index,change)=>{const id=randomId();await channel.webSocketMessage(sockets[index],JSON.stringify({t:'service',op:'group_roles',id,change,sig:signPersonal(roleMessage(host,room,change),keys[index])}));return frames.find(f=>f.t==='service'&&f.id===id);};
+ assert.match((await request(1,make('grant',c))).error,/Only/);
+ const concurrent=await Promise.all([request(0,make('grant',b)),request(0,make('grant',c))]);assert.equal(concurrent.filter(r=>r.result).length,1);assert.match(concurrent[1].error,/changed/);
+ channel=new Channel(state,{});const saved=await storage.get('config');assert.deepEqual(saved.roles.admins,[b]);assert.equal(saved.roleHistory.changes.length,1);
+ const transfer=make('transfer',b,saved.roles);assert.ok((await request(0,transfer)).result);assert.ok((await request(0,transfer)).error);
+ const after=await storage.get('config');assert.equal(after.owner,b);assert.equal(after.roleHistory.changes.length,2);
+ assert.match((await request(0,make('grant',c,after.roles))).error,/Only/);
+ assert.ok((await request(1,make('grant',c,after.roles))).result);
+ const kick=async(index,target)=>{const m=sockets[index].deserializeAttachment(),packet={v:2,t:'packet',id:randomId(),sid:m.hello.session,from:m.address,to:null,kind:'control',header:{action:'kick',target},iv:'A'.repeat(16),ct:'AAAA',ts:Date.now()};packet.sig=signPersonal(packetMessage(host,room,packet),keys[index]);await channel.webSocketMessage(sockets[index],JSON.stringify(packet));};
+ await kick(2,b);assert.deepEqual((await storage.get('config')).banned,[]);
+ await kick(0,c);assert.deepEqual((await storage.get('config')).banned,[]);
+ await kick(2,a);assert.deepEqual((await storage.get('config')).banned,[a]);
+
 });

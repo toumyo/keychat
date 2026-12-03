@@ -1,11 +1,11 @@
 {
   "name": "keychat",
-  "version": "2.3.0",
+  "version": "2.3.1",
   "description": "Private end-to-end encrypted chat with local key protection and opt-in offline delivery",
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild src/client/app.js --bundle --minify --format=esm --target=es2020 --outfile=public/app.js",
+    "build": "node scripts/check-assets.mjs && esbuild src/client/app.js --bundle --minify --format=esm --target=es2020 --outfile=public/app.js",
     "dev": "npm run build && wrangler dev --var LOCAL_DEV:true",
     "deploy": "npm run check && wrangler deploy",
     "test": "node --test test/unit.test.mjs test/upgrade.test.mjs && node test/e2e.mjs",
