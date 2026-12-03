@@ -1,3 +1,4 @@
+import {MAX_ADMISSION_CHANGES,initialAdmission,admitted,managesGroup,admissionDigest,admissionMessage,verifyAdmissionHistory} from '../shared/group-admission.js';
 import {initialRoles,roleDigest,roleMessage,verifyRoleHistory,canRemoveMember} from '../shared/group-roles.js';
 import { uploadParts } from './file-parts.js';
 import { acceptMessageChange,applyMessageChange,changeKey } from './message-changes.js';
@@ -142,13 +143,14 @@ class Conv {
     this.pendingPayloads = new Map(); this.retryPayloads = []; this.revision = 0;this.outbox=new Map();this.logicalSeen=new Set();this.history=false;this.retention=7;this.draft='';this.pinned=false;this.archived=false;this.muted=false;this.shareTyping=true;this.shareReceipts=true;
     this.msgs = [];this.messageChanges=new Map(); this.unread = 0; this.online = false; this.generation = 0; this.ratchet = null; this.sender = null; this.tail = Promise.resolve(); this.typing = new Map();
   }
-  hello() { return { epk:this.local.pub,session:this.local.session,kind:this.kind,offline:!!this.offline,maxMembers:this.maxMembers || 32,peers:this.kind === 'dm' ? [S.me.address,this.peer].sort() : [] }; }
-  connect() { clearInterval(this.flushTimer);this.flushTimer=setInterval(()=>{if(this.online&&this.outbox.size)this.queue(()=>this.flushOutbox()).catch(report);},2000); const sock=new Socket('/api/v2/room/'+this.roomId+'/ws',()=>this.hello(),d=>{if(this.sock===sock)this.queue(()=>this.onData(d)).catch(report);},true);this.sock=sock; }
+  hello() { return { epk:this.local.pub,session:this.local.session,kind:this.kind,offline:!!this.offline,maxMembers:this.maxMembers || 32,...(this.kind==='room'?{approval:!!this.approvalChoice}:{}),peers:this.kind === 'dm' ? [S.me.address,this.peer].sort() : [] }; }
+  connect() { this.sock?.close();this.online=false;this.joinError=null;clearInterval(this.flushTimer);this.flushTimer=setInterval(()=>{if(this.online&&this.outbox.size)this.queue(()=>this.flushOutbox()).catch(report);},2000); const sock=new Socket('/api/v2/room/'+this.roomId+'/ws',()=>this.hello(),d=>{if(this.sock===sock)this.queue(()=>this.onData(d)).catch(error=>{if(['ready','group-roles','group-admission'].includes(d.t)){this.online=false;this.joinError='Group policy verification failed';sock.close();render();}report(error);});},true);this.sock=sock; }
   queue(fn) { const p = this.tail.then(()=>{if(S.locking||!S.me)throw new Error(t('Messaging paused'));return fn();}); this.tail = p.catch(()=>{}); return p; }
-  export() { return {roles:this.roles,messageChanges:this.history?[...this.messageChanges].filter(([,v])=>v.ts>Date.now()-this.retention*86400000):[],archived:this.archived,pinned:this.pinned,muted:this.muted,shareTyping:this.shareTyping,shareReceipts:this.shareReceipts,history:this.history,retention:this.retention,draft:this.draft,messages:this.history?this.msgs.filter(m=>m.ts>Date.now()-this.retention*86400000).slice(-2000):[],outbox:[...this.outbox],logicalSeen:[...this.logicalSeen].slice(-3000),revision:this.revision,kind:this.kind,title:this.title,roomId:this.roomId,peer:this.peer || null,offline:this.offline,maxMembers:this.maxMembers,root:this.root && hex(this.root),local:this.local,members:[...this.members],receivers:[...this.receivers].map(([k,v])=>[k,v.export()]),generations:[...this.generations],sender:this.sender?.export(),generation:this.generation,ratchet:this.ratchet?.export(),peerSession:this.peerSession,seen:[...this.seen].slice(-1500),banned:[...this.banned],owner:this.owner }; }
+  export() { return {admission:this.admission,approvalChoice:this.approvalChoice,roles:this.roles,messageChanges:this.history?[...this.messageChanges].filter(([,v])=>v.ts>Date.now()-this.retention*86400000):[],archived:this.archived,pinned:this.pinned,muted:this.muted,shareTyping:this.shareTyping,shareReceipts:this.shareReceipts,history:this.history,retention:this.retention,draft:this.draft,messages:this.history?this.msgs.filter(m=>m.ts>Date.now()-this.retention*86400000).slice(-2000):[],outbox:[...this.outbox],logicalSeen:[...this.logicalSeen].slice(-3000),revision:this.revision,kind:this.kind,title:this.title,roomId:this.roomId,peer:this.peer || null,offline:this.offline,maxMembers:this.maxMembers,root:this.root && hex(this.root),local:this.local,members:[...this.members],receivers:[...this.receivers].map(([k,v])=>[k,v.export()]),generations:[...this.generations],sender:this.sender?.export(),generation:this.generation,ratchet:this.ratchet?.export(),peerSession:this.peerSession,seen:[...this.seen].slice(-1500),banned:[...this.banned],owner:this.owner }; }
   static restore(o) { const c = new Conv(o);c.messageChanges=new Map(o.messageChanges||[]); c.archived=!!o.archived;c.pinned=!!o.pinned;c.muted=!!o.muted;c.shareTyping=o.shareTyping!==false;c.shareReceipts=o.shareReceipts!==false;c.generation=o.generation||0;c.history=!!o.history;c.retention=o.retention||7;c.draft=o.draft||'';c.msgs=o.messages||[];c.outbox=new Map(o.outbox||[]);c.logicalSeen=new Set(o.logicalSeen||[]);for(const entry of c.outbox.values()){if(['text','file'].includes(entry.payload.type)&&!c.msgs.some(m=>m.id===entry.payload.mid))c.msgs.push({...entry.payload,id:entry.payload.mid,from:S.me.address,ts:entry.createdAt,status:entry.status});} c.root = o.root ? unhex(o.root) : null; c.local = o.local; c.members = new Map(o.members); c.receivers = new Map(o.receivers.map(([k,v])=>[k,SenderChain.restore(v)])); c.generations = new Map(o.generations); c.seen = new Set(o.seen); c.banned = new Set(o.banned); c.sender = o.sender ? SenderChain.restore(o.sender) : null; c.ratchet = o.ratchet ? DoubleRatchet.restore(o.ratchet) : null; return c; }
   member(m) {
     if (!isAddress(m.address) || addressFromPub(m.pubkey) !== m.address || this.banned.has(m.address)) return false;
+    if(this.kind==='room'&&this.admission&&!admitted(this.admission,this.roles||initialRoles(this.owner),m.address))return false;
     if (this.kind === 'dm' && ![S.me.address,this.peer].includes(m.address)) return false;
     const h = m.hello;
     if (h.kind !== this.kind || h.offline !== this.offline || recoverPersonal(helloMessage(location.host,'room:'+this.roomId,h),m.helloSig).address !== m.address) return false;
@@ -162,15 +164,19 @@ class Conv {
       if(this.kind==='room'){
         const roles=verifyRoleHistory(d.config.roleHistory||{genesis:d.config.owner,changes:[]},location.host,this.roomId,this.roles||(this.owner?initialRoles(this.owner):null));
         if(roles.owner!==d.config.owner)throw new Error(t('Room policy changed'));
-        this.roles=roles;
+        this.roles=roles;this.roleHistory=d.config.roleHistory||{genesis:d.config.owner,changes:[]};
+        this.admission=verifyAdmissionHistory(d.config.admissionHistory||{mode:'open',changes:[]},this.roleHistory,location.host,this.roomId,this.admission||null);
+        if(!admitted(this.admission,roles,S.me.address))throw new Error(t('Waiting for group approval'));
       }
-      this.revision = d.config.revision; this.owner = d.config.owner; d.config.banned.forEach(x=>this.banned.add(x)); this.online = true;
+      this.revision = d.config.revision; this.owner = d.config.owner; d.config.banned.forEach(x=>this.banned.add(x)); this.online = true;this.joinError=null;
       const previous = canonical([...this.members].map(([a,m])=>[a,m.hello.session]).sort());
       this.members.clear(); for (const m of d.members) this.member(m);
       const changed = previous !== canonical([...this.members].map(([a,m])=>[a,m.hello.session]).sort());
       if (this.kind === 'dm') await this.ensureDM(); else if (changed || !this.sender) await this.rotate();
       await persist();
-    } else if(d.t==='group-roles'&&this.kind==='room'){this.roles=verifyRoleHistory(d.roleHistory,location.host,this.roomId,this.roles||initialRoles(this.owner));this.owner=this.roles.owner;await persist();}
+    } else if(d.t==='group-roles'&&this.kind==='room'){this.roles=verifyRoleHistory(d.roleHistory,location.host,this.roomId,this.roles||initialRoles(this.owner));this.owner=this.roles.owner;this.roleHistory=d.roleHistory;await this.refreshJoinRequests();await persist();}
+    else if(d.t==='group-admission'&&this.kind==='room'){this.admission=verifyAdmissionHistory(d.admissionHistory,this.roleHistory,location.host,this.roomId,this.admission);let removed=false;for(const a of this.members.keys())if(!admitted(this.admission,this.roles,a)){this.members.delete(a);removed=true;}await persist();if(removed)await this.rotate();}
+    else if(d.t==='group-requests'&&this.kind==='room')await this.refreshJoinRequests();
     else if (d.t === 'join') { this.revision = d.revision; const changed = this.member(d.member); if (changed) { if (this.kind === 'dm') await this.ensureDM(); else await this.rotate(); } }
     else if (d.t === 'leave') { this.revision = d.revision; if (d.address === S.me.address) { this.online = false; this.sock.close(); } if (this.members.delete(d.address)) { if (this.kind === 'room') await this.rotate(); } }
     else if (d.t === 'presence') { const m = this.members.get(d.address); if (m) m.online = d.online; }
@@ -185,7 +191,7 @@ class Conv {
         else {entry.status='failed';entry.error=d.error;this.updateStatus(entry.payload.mid,'failed');}
         await persist();
       } else if(d.error!=='Replay rejected') toast(t(d.error));
-      if(d.fatal){this.online=false;this.sock.close();}
+      if(d.fatal){this.online=false;this.joinError=d.error;this.sock.close();}
     } else if(d.t==='sent') {const entry=[...this.outbox.values()].find(e=>e.packet?.id===d.id);if(entry)await this.accepted(entry);}
     if (['ready','join','leave'].includes(d.t) && this.online) await this.flushOutbox();
     render();
@@ -221,6 +227,7 @@ class Conv {
     await persist();
   }
   async receive(p,history) {
+    if(this.kind==='room'&&this.admission&&!admitted(this.admission,this.roles,p.from))return;
     if (!validPacket(p) || p.to && p.to !== S.me.address || this.banned.has(p.from)) return;
     if (!fresh(p.ts) && !(history && this.offline && p.ts <= Date.now()+LIMITS.maxSkewMs && Date.now()-p.ts <= LIMITS.ttl)) return;
     if (recoverPersonal(packetMessage(location.host,this.roomId,p),p.sig).address !== p.from) return;
@@ -294,7 +301,7 @@ class Conv {
   updateStatus(id,status) {const m=this.msgs.find(m=>m.id===id&&m.from===S.me.address);if(m&&m.status!=='delivered')m.status=status;}
   async accepted(entry) {this.outbox.delete(entry.payload.mid);this.updateStatus(entry.payload.mid,'relayed');await persist();}
   async enqueue(payload,guard=()=>{}) {
-    guard();if(this.kind==='dm'&&S.privacy.blocked.includes(this.peer))throw new Error(t('Unblock this person before messaging'));if(S.storageFault)throw new Error(t('Messaging paused'));
+    guard();if(this.joinError)throw new Error(t(this.joinError));if(this.kind==='dm'&&S.privacy.blocked.includes(this.peer))throw new Error(t('Unblock this person before messaging'));if(S.storageFault)throw new Error(t('Messaging paused'));
     const mid=payload.mid||randomId();if(!sidOK(mid))throw new Error('Invalid message ID');
     if(this.outbox.has(mid)||this.logicalSeen.has(S.me.address+':'+mid))return {messageId:mid,status:this.msgs.find(m=>m.id===mid)?.status||'queued'};
     if(this.outbox.size>=100)throw new Error(t('Outbox full'));
@@ -324,6 +331,15 @@ class Conv {
   retry(id) {return this.queue(async()=>{const e=this.outbox.get(id);if(!e)return;e.status='queued';e.attempts=0;e.nextAt=0;this.updateStatus(id,'queued');await persist();await this.flushOutbox();});}
   sendPayload(payload,guard) {return this.queue(()=>['text','file','edit','retract'].includes(payload.type)?this.enqueue(payload,guard):this.sendInternal(payload));}
 
+  async refreshJoinRequests(){
+    if(this.kind!=='room'||!this.online||!this.roles||!managesGroup(this.roles,S.me.address)){this.joinRequests=[];return;}
+    const result=await this.sock.request('group_admission_get');this.joinRequests=result.pending;render();
+  }
+  async changeAdmission(action,target=null,mode=null){
+    if(this.kind!=='room'||!this.online||!this.admission)throw new Error(t('Disconnected'));
+    const change={action,target,mode,members:action==='mode'?[...this.members.keys()]:[],version:this.admission.version,previous:admissionDigest(this.admission),roleVersion:this.roles.version,id:randomId(),ts:Date.now()};
+    const result=await this.sock.request('group_admission',{change,sig:signPersonal(admissionMessage(location.host,this.roomId,change),S.priv)});this.joinRequests=result.pending;render();
+  }
   async changeRole(action,target){
     if(this.kind!=='room'||!this.online)throw new Error(t('Disconnected'));
     const roles=this.roles||initialRoles(this.owner),change={action,target,version:roles.version,previous:roleDigest(roles),id:randomId(),ts:Date.now()};
@@ -337,7 +353,7 @@ async function openRoom() {
   if ($('#roomOffline').checked && !S.vault) throw new Error(t('Save your identity in a vault before enabling offline delivery'));
   const name = $('#roomName').value.trim(); const { roomId,root } = await roomSecrets(name,$('#roomPass').value);
   const id = 'room:'+roomId;
-  if (!S.convs.has(id)) { const c = new Conv({ kind:'room',roomId,root,title:name,offline:$('#roomOffline').checked,maxMembers:Number($('#roomLimit').value) }); S.convs.set(id,c); await persist(); c.connect(); }
+  if (!S.convs.has(id)) { const c = new Conv({ kind:'room',roomId,root,title:name,offline:$('#roomOffline').checked,approvalChoice:$('#roomApproval').checked,maxMembers:Number($('#roomLimit').value) }); S.convs.set(id,c); await persist(); c.connect(); }
   $('#roomPass').value = ''; activate(id); $('#roomDialog').close();
 }
 async function openDM(peer,offline = false,sendInvite = true) {
@@ -403,8 +419,9 @@ function draw() {
   $('#chatTitle').textContent = c.kind === 'dm' ? nameOf(c.peer) : c.title;
   const blocked=c.kind==='dm'&&S.privacy.blocked.includes(c.peer);
   const ready = !blocked&&(c.kind === 'dm' ? !!c.ratchet?.cks : !!c.sender);
-  $('#chatStatus').textContent = blocked?t('Person blocked'):!c.online ? t('Connecting…') : !ready ? t('Waiting for the other person') : t('End-to-end encrypted')+' · '+(c.offline ? '24h' : t('Live only'));
-  $('#send').disabled = blocked || S.storageFault || !(ready&&c.online||S.vault); $('#attach').disabled = !(ready && c.online && S.config.files);$('#recordVoice').disabled=$('#attach').disabled||!globalThis.MediaRecorder;
+  $('#chatStatus').textContent = blocked?t('Person blocked'):!c.online ? t(c.joinError||'Connecting…') : !ready ? t('Waiting for the other person') : t('End-to-end encrypted')+' · '+(c.offline ? '24h' : t('Live only'));
+  $('#retryGroupJoin').hidden=c.kind!=='room'||!c.joinError;
+  $('#send').disabled = !!c.joinError || blocked || S.storageFault || !(ready&&c.online||S.vault); $('#attach').disabled = !(ready && c.online && S.config.files);$('#recordVoice').disabled=$('#attach').disabled||!globalThis.MediaRecorder;
   for (const id of ['audioCall','videoCall','safety','nickname','inviteAgain']) $('#'+id).hidden = c.kind !== 'dm';
   $('#audioCall').disabled = $('#videoCall').disabled = !(ready && c.online && S.config.features?.calls!==false);
   const box = $('#messages'), bottom = box.scrollHeight-box.scrollTop-box.clientHeight < 80; box.replaceChildren();
@@ -435,6 +452,7 @@ function draw() {
   }
   if (bottom) box.scrollTop = box.scrollHeight;
   $('#typing').textContent = [...c.typing].filter(([,until])=>until > Date.now()).map(([a])=>nameOf(a)).join(', ')+( [...c.typing.values()].some(x=>x > Date.now()) ? ' '+t('is typing…') : '');
+  renderAdmission(c);
   $('#membersList').replaceChildren();
   for (const [a,m] of new Map([...(c.roles?.admins||[]).map(a=>[a,{online:false}]),...c.members])) {
     const row = el('div','member-row'); row.append(avatar(a)); const info = el('button','member-name',a === S.me.address ? t('You') : nameOf(a)); info.title = a;
@@ -450,6 +468,15 @@ function draw() {
     }
     $('#membersList').append(row);
   }
+}
+function renderAdmission(c){
+ const group=c.kind==='room',manager=group&&c.roles&&managesGroup(c.roles,S.me.address);
+ $('#groupAdmissionPanel').hidden=!group;$('#groupAdmissionToggle').hidden=!group||c.owner!==S.me.address;
+ $('#groupApprovalEnabled').checked=c.admission?.mode==='approval';$('#groupApprovalEnabled').disabled=!c.online;
+ $('#groupAdmissionStatus').textContent=t(c.admission?.mode==='approval'?'New members need approval':'Anyone with the room details can join');
+ $('#joinRequests').replaceChildren();$('#joinRequestsSection').hidden=!manager;
+ const pending=(c.joinRequests||[]).filter(x=>x.expires>Date.now());$('#joinRequestCount').textContent=String(pending.length);$('#groupApprovalBudget').textContent=t('Approval actions remaining')+': '+(MAX_ADMISSION_CHANGES-(c.admission?.version||0));
+ for(const request of pending){const row=el('div','member-row');row.dataset.address=request.address;row.append(el('span','member-name',request.address));for(const [action,label]of [['approve','Approve join'],['reject','Decline join']]){const button=el('button','quiet',t(label));button.disabled=!c.online;button.onclick=run(()=>c.changeAdmission(action,request.address));row.append(button);}$('#joinRequests').append(row);}
 }
 function renderPasswordField(){const visible=$('#saveMode').value==='password'||!!vaultInfo();$('#localPassword').hidden=!visible;$('label[for=localPassword]').hidden=!visible;}
 function renderVault() { renderPasswordField();const v = vaultInfo(); $('#unlock').hidden = !v; $('#forget').hidden = !v; $('#unlock').textContent = v?.mode === 'passkey' ? t('Unlock with Passkey') : t('Unlock saved identity'); $('#migrate').hidden = !legacyKey(); }
@@ -599,7 +626,9 @@ function bind() {
    await attachmentTask(async(options,guard)=>{const source=cleaned?await cleanImage(file,options):file;guard();const payload=await uploadParts(c,source,{...options,resume:plan,savePlan:async value=>{guard();S.pendingUpload={...value,conversationId:c.id,cleaned};await persist();guard();renderResumeUpload();}});guard();if(S.convs.get(c.id)!==c)throw new Error(t('Conversation unavailable'));$('#cancelTransfer').disabled=true;$('#transferLabel').textContent=t('Sending attachment');await c.sendPayload(payload,guard);guard();if(S.pendingUpload?.fileId===payload.fileId){S.pendingUpload=null;await persist();}renderResumeUpload();});
   });
   $('#confirmTransferOwner').onclick=run(async()=>{const d=$('#transferOwnerDialog'),c=S.convs.get(d.dataset.conversation);if(!c)throw new Error(t('Conversation unavailable'));await c.changeRole('transfer',d.dataset.address);d.close();});
-  $('#members').onclick = ()=>$('#membersDialog').showModal();
+  $('#retryGroupJoin').onclick=()=>{const c=S.convs.get(S.active);if(c?.kind==='room'){c.connect();render();}};
+  $('#groupApprovalEnabled').onchange=run(async()=>{const c=S.convs.get(S.active),mode=$('#groupApprovalEnabled').checked?'approval':'open';try{await c.changeAdmission('mode',null,mode);}finally{render();}});
+  $('#members').onclick = run(async()=>{$('#membersDialog').showModal();await S.convs.get(S.active)?.refreshJoinRequests();});
   $('#leave').onclick = run(async()=>{ const c = S.convs.get(S.active); if (!c) return;if(c.kind==='dm'&&S.privacy.mode==='known')await savePrivacy({...S.privacy,allowed:S.privacy.allowed.filter(a=>a!==c.peer)}); if (c.online) await c.control('leave'); c.sock.close();clearInterval(c.flushTimer); S.convs.delete(c.id); S.active = [...S.convs.values()].find(x=>x.archived===S.showArchived)?.id || null; await persist(); render(); });
   $('#safety').onclick = ()=>{ const c = S.convs.get(S.active); if (!c?.peerPub) return toast(t('Waiting for the other person')); $('#safetyCode').textContent = safetyCode(S.me.pubkey,c.peerPub); $('#safetyPeer').textContent = c.peer; $('#safetyDialog').showModal(); };
   $('#nickname').onclick = ()=>{ const c = S.convs.get(S.active); $('#aliasInput').value = S.names[c.peer] || ''; $('#aliasDialog').showModal(); };
