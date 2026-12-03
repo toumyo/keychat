@@ -1,4 +1,9 @@
 const messages = {
+"Invite by chat address":{"zh":"按聊天地址邀请","ja":"チャットアドレスで招待"},
+"Only this identity can join. Share the room details separately; no notification is sent.":{"zh":"仅指定身份获得加入资格。请另行分享房间信息；不会发送通知。","ja":"指定した本人だけに参加を許可します。ルーム情報は別途共有してください。通知は送信されません。"},
+"Approve invitation":{"zh":"批准邀请","ja":"招待を承認"},
+"Invitation approved":{"zh":"邀请已批准，请向对方分享房间信息","ja":"招待を承認しました。相手にルーム情報を共有してください"},
+"Identity already approved":{"zh":"该身份已获得加入资格","ja":"このユーザーはすでに承認済みです"},
 "Approval actions remaining":{"zh":"剩余审批操作次数","ja":"残りの承認操作回数"},
 "Group policy verification failed":{"zh":"群规则验证失败，请重新连接","ja":"グループルールを検証できません。再接続してください"},
 "Require approval for a new group":{"zh": "新建群时需要入群审批", "ja": "新しいグループで参加承認を必要にする"},

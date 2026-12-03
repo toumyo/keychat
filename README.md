@@ -1,5 +1,10 @@
 # KeyChat v2.3
 
+## v2.3.4
+
+审批群支持按聊天地址预先邀请，无需先申请。所有成员刷新后使用；邀请计入审批操作预算，不发送通知或自动分享密码。见 [入群指南](docs/GROUP-ADMISSION.md)。
+
+
 [English](README.en.md) · [部署指南](docs/DEPLOYMENT.md) · [加密协议](docs/PROTOCOL.md) · [安全政策](SECURITY.md)
 
 一个以密钥为身份的端到端加密聊天应用，运行在 Cloudflare Workers / Durable Objects 上。默认只实时转发；每个会话可以选择开启最多 24 小时的离线密文投递。服务器不持有消息解密密钥。

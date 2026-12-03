@@ -474,6 +474,7 @@ function renderAdmission(c){
  $('#groupAdmissionPanel').hidden=!group;$('#groupAdmissionToggle').hidden=!group||c.owner!==S.me.address;
  $('#groupApprovalEnabled').checked=c.admission?.mode==='approval';$('#groupApprovalEnabled').disabled=!c.online;
  $('#groupAdmissionStatus').textContent=t(c.admission?.mode==='approval'?'New members need approval':'Anyone with the room details can join');
+ $('#groupInviteForm').hidden=!manager||c.admission?.mode!=='approval';$('#groupInviteSubmit').disabled=!c.online||(c.admission?.version||0)>=MAX_ADMISSION_CHANGES;
  $('#joinRequests').replaceChildren();$('#joinRequestsSection').hidden=!manager;
  const pending=(c.joinRequests||[]).filter(x=>x.expires>Date.now());$('#joinRequestCount').textContent=String(pending.length);$('#groupApprovalBudget').textContent=t('Approval actions remaining')+': '+(MAX_ADMISSION_CHANGES-(c.admission?.version||0));
  for(const request of pending){const row=el('div','member-row');row.dataset.address=request.address;row.append(el('span','member-name',request.address));for(const [action,label]of [['approve','Approve join'],['reject','Decline join']]){const button=el('button','quiet',t(label));button.disabled=!c.online;button.onclick=run(()=>c.changeAdmission(action,request.address));row.append(button);}$('#joinRequests').append(row);}
@@ -627,8 +628,9 @@ function bind() {
   });
   $('#confirmTransferOwner').onclick=run(async()=>{const d=$('#transferOwnerDialog'),c=S.convs.get(d.dataset.conversation);if(!c)throw new Error(t('Conversation unavailable'));await c.changeRole('transfer',d.dataset.address);d.close();});
   $('#retryGroupJoin').onclick=()=>{const c=S.convs.get(S.active);if(c?.kind==='room'){c.connect();render();}};
+  $('#groupInviteForm').onsubmit=run(async()=>{const c=S.convs.get(S.active);$('#groupInviteResult').textContent='';const address=toChecksum($('#groupInviteAddress').value.trim());await c.changeAdmission('invite',address);$('#groupInviteAddress').value='';$('#groupInviteResult').textContent=t('Invitation approved');});
   $('#groupApprovalEnabled').onchange=run(async()=>{const c=S.convs.get(S.active),mode=$('#groupApprovalEnabled').checked?'approval':'open';try{await c.changeAdmission('mode',null,mode);}finally{render();}});
-  $('#members').onclick = run(async()=>{$('#membersDialog').showModal();await S.convs.get(S.active)?.refreshJoinRequests();});
+  $('#members').onclick = run(async()=>{$('#groupInviteResult').textContent='';$('#groupInviteAddress').value='';$('#membersDialog').showModal();await S.convs.get(S.active)?.refreshJoinRequests();});
   $('#leave').onclick = run(async()=>{ const c = S.convs.get(S.active); if (!c) return;if(c.kind==='dm'&&S.privacy.mode==='known')await savePrivacy({...S.privacy,allowed:S.privacy.allowed.filter(a=>a!==c.peer)}); if (c.online) await c.control('leave'); c.sock.close();clearInterval(c.flushTimer); S.convs.delete(c.id); S.active = [...S.convs.values()].find(x=>x.archived===S.showArchived)?.id || null; await persist(); render(); });
   $('#safety').onclick = ()=>{ const c = S.convs.get(S.active); if (!c?.peerPub) return toast(t('Waiting for the other person')); $('#safetyCode').textContent = safetyCode(S.me.pubkey,c.peerPub); $('#safetyPeer').textContent = c.peer; $('#safetyDialog').showModal(); };
   $('#nickname').onclick = ()=>{ const c = S.convs.get(S.active); $('#aliasInput').value = S.names[c.peer] || ''; $('#aliasDialog').showModal(); };
