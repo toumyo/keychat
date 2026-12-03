@@ -73,7 +73,7 @@ test('local bridge and MCP enforce credentials, browser origin, scopes and revoc
 test('staging configuration rejects production resource reuse',async()=>{
  const {buildConfig}=await import('../scripts/production-config.mjs');
  const production={TURNSTILE_SITE_KEY:'production-widget',R2_BUCKET:'keychat-ciphertext'};
- assert.equal(buildConfig(production).config.vars.RELEASE,'2.3.6');
+ assert.equal(buildConfig(production).config.vars.RELEASE,'2.3.7');
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'production-widget'}),/reuse/);
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-ciphertext'}),/reuse/);
  const {config}=buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-staging-ciphertext'});
@@ -378,4 +378,21 @@ test('invite-only policy preserves approved identities and verifies signed trans
  const history={mode:'open',changes:[{change,sig:signPersonal(admissionMessage('localhost','room',change),A)}]};assert.deepEqual(verifyAdmissionHistory(history,{genesis:a,changes:[]},'localhost','room'),next);
  const action={...change,action:'approve',target:b,mode:null,members:[],version:1,previous:admissionDigest(next)};assert.throws(()=>applyAdmissionChange(next,roles,a,action),/Invalid/);assert.equal(admitted(applyAdmissionChange(next,roles,a,{...action,action:'invite'}),roles,b),true);
  assert.throws(()=>applyAdmissionChange(base,{...roles,admins:[b]},b,change),/Only the group owner/);
+});
+
+test('lossless approval history supports 128 signed changes, rejects tampering and stays bounded',async()=>{
+ const {encodeAdmissionHistory,decodeAdmissionHistory,MAX_ADMISSION_CHANGES}=await import('../src/shared/admission-codec.js');
+ const {initialAdmission,applyAdmissionChange,admissionDigest,admissionMessage,verifyAdmissionHistory}=await import('../src/shared/group-admission.js');
+ const {initialRoles,applyRoleChange,roleDigest,roleMessage}=await import('../src/shared/group-roles.js');
+ const A=newPrivateKey(),a=accountOf(A).address,members=[a,...Array.from({length:31},()=>accountOf(newPrivateKey()).address)],b=members[1],host='localhost',room='capacity';let roles=initialRoles(a);const rh={genesis:a,changes:[]};
+ for(let i=0;i<64;i++){const change={action:i%2?'revoke':'grant',target:b,version:roles.version,previous:roleDigest(roles),id:randomId(),ts:Date.now()};rh.changes.push({change,sig:signPersonal(roleMessage(host,room,change),A)});roles=applyRoleChange(roles,a,change);}
+ let state=initialAdmission(a),pinned;const history={mode:'open',changes:[]};
+ for(let i=0;i<MAX_ADMISSION_CHANGES;i++){const change={action:'mode',target:null,mode:i%2?'invite':'approval',members,version:state.version,previous:admissionDigest(state),roleVersion:roles.version,id:randomId(),ts:Date.now()};history.changes.push({change,sig:signPersonal(admissionMessage(host,room,change),A)});state=applyAdmissionChange(state,roles,a,change);if(i===31)pinned=structuredClone(state);}
+ const packed=encodeAdmissionHistory(history);assert.deepEqual(decodeAdmissionHistory(packed),history);assert.deepEqual(verifyAdmissionHistory(packed,rh,host,room,pinned),state);assert.deepEqual(verifyAdmissionHistory(history,rh,host,room,pinned),state);
+ const bytes=value=>new TextEncoder().encode(JSON.stringify(value)).length;assert.ok(bytes(packed)<bytes(history)/2);assert.ok(bytes({admission:state,admissionHistory:packed,roleHistory:rh,roles})<120*1024);
+ const bad=structuredClone(packed);bad.addresses[1]=accountOf(newPrivateKey()).address;assert.throws(()=>verifyAdmissionHistory(bad,rh,host,room,pinned));
+ const invalid=structuredClone(packed);invalid.changes[0][3][0]=4096;assert.throws(()=>decodeAdmissionHistory(invalid),/index/);
+ assert.throws(()=>decodeAdmissionHistory({...packed,format:'other'}),/compressed/);assert.throws(()=>decodeAdmissionHistory({...packed,changes:[...packed.changes,packed.changes[0]]}),/compressed/);
+ assert.throws(()=>verifyAdmissionHistory({...packed,changes:packed.changes.slice(0,31)},rh,host,room,pinned),/saved state/);
+ const last=history.changes.at(-1).change;assert.throws(()=>applyAdmissionChange(state,roles,a,{...last,version:state.version,previous:admissionDigest(state)}),/limit/);
 });

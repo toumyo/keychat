@@ -1,5 +1,10 @@
 # KeyChat v2.3
 
+## v2.3.7 · 2026-12-04
+
+Lossless address interning expands admission history from 32 to 128 operations while preserving every signature and rollback check. Existing history converts on its next mutation. Refresh all clients; older versions cannot read the compact encoding. See [admission guide](docs/GROUP-ADMISSION.md).
+
+
 ## v2.3.6 · 2026-12-03
 
 Owners can select invite-only admission under Members. Managers preapprove chat identities; unapproved identities cannot submit requests. Existing members retain access. Refresh all clients. See [admission guide](docs/GROUP-ADMISSION.md).
