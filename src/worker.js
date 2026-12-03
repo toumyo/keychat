@@ -1,3 +1,4 @@
+import {initialAdmission,admitted,managesGroup,admissionMessage,applyAdmissionChange} from './shared/group-admission.js';
 import {initialRoles,roleMessage,applyRoleChange,canRemoveMember} from './shared/group-roles.js';
 import {defaultInvitePolicy,normalizeInvitePolicy,permitsInvite} from './shared/invite-policy.js';
 import { recoverPersonal, isAddress, toChecksum } from './shared/eth.js';
@@ -16,7 +17,7 @@ export default {
     if (p[1] !== 'v2') return json({ error:'Please reload: KeyChat v2 required' },426);
     const origin = request.headers.get('Origin');
     if (origin && origin !== u.origin) return json({ error:'Origin rejected' },403);
-    if (p[2] === 'config') return json({ version:2,release:env.RELEASE||'2.3.1',deployment:env.VERSION_INFO?.id||'local',environment:env.ENVIRONMENT||'development',features:{calls:env.CALLS_ENABLED!=='false',directory:env.DIRECTORY_ENABLED!=='false',aiBridge:env.AI_BRIDGE_ENABLED!=='false'}, turnstile:env.TURNSTILE_SITE_KEY || '', local:env.LOCAL_DEV === 'true' && ['localhost','127.0.0.1'].includes(u.hostname), pushKey:env.VAPID_PUBLIC_KEY || '', files:!!env.FILES_BUCKET&&env.FILES_ENABLED!=='false', turn:!!env.TURN_KEY_ID&&!!env.TURN_KEY_API_TOKEN });
+    if (p[2] === 'config') return json({ version:2,release:env.RELEASE||'2.3.2',deployment:env.VERSION_INFO?.id||'local',environment:env.ENVIRONMENT||'development',features:{calls:env.CALLS_ENABLED!=='false',directory:env.DIRECTORY_ENABLED!=='false',aiBridge:env.AI_BRIDGE_ENABLED!=='false'}, turnstile:env.TURNSTILE_SITE_KEY || '', local:env.LOCAL_DEV === 'true' && ['localhost','127.0.0.1'].includes(u.hostname), pushKey:env.VAPID_PUBLIC_KEY || '', files:!!env.FILES_BUCKET&&env.FILES_ENABLED!=='false', turn:!!env.TURN_KEY_ID&&!!env.TURN_KEY_API_TOKEN });
     try {
       if(p[2]==='file'&&idOK(p[3])&&p.length===5&&['status','complete'].includes(p[4])&&request.method===(p[4]==='status'?'GET':'POST'))return fileStub(env,p[3]).fetch(internal(request,'',p[4]));
       if(p[2]==='file'&&idOK(p[3])&&p.length===6&&p[4]==='parts'&&/^[0-9]{1,2}$/.test(p[5])&&['PUT','GET'].includes(request.method)){const r=internal(request,'',request.method==='PUT'?'part-upload':'part-download'),url=new URL(r.url);url.searchParams.set('index',p[5]);return fileStub(env,p[3]).fetch(new Request(url,r));}
@@ -134,6 +135,7 @@ export class Channel {
     if (m.channel.startsWith('inbox:')) {
       if (h.kind !== 'inbox' || who.address !== m.channel.slice(6)) return this.fail(ws,'Not your inbox');
     } else {
+      if(h.approval!==undefined&&typeof h.approval!=='boolean')return this.fail(ws,'Invalid room policy');
       if (h.kind === 'inbox' || !Number.isInteger(h.maxMembers) || h.maxMembers < 2 || h.maxMembers > LIMITS.maxSockets) return this.fail(ws,'Invalid room policy');
       if (h.kind === 'dm') {
         if (!Array.isArray(h.peers) || h.peers.length !== 2 || !h.peers.every(isAddress) || !h.peers.includes(who.address) || h.peers[0] === h.peers[1]) return this.fail(ws,'Invalid DM participants');
@@ -141,8 +143,19 @@ export class Channel {
         if (expected !== m.channel.slice(5)) return this.fail(ws,'Wrong DM room');
       }
       let config = await this.state.storage.get('config');
-      if (!config) { config = { kind:h.kind, offline:h.offline, maxMembers:h.kind === 'dm' ? 2 : h.maxMembers, peers:h.kind === 'dm' ? h.peers.slice().sort() : [], owner:who.address, banned:[], revision:0 }; await this.state.storage.put('config',config); }
+      if (!config) { config = { kind:h.kind, offline:h.offline, maxMembers:h.kind === 'dm' ? 2 : h.maxMembers, peers:h.kind === 'dm' ? h.peers.slice().sort() : [], owner:who.address, banned:[], revision:0, ...(h.kind==='room'?{admission:initialAdmission(who.address,h.approval?'approval':'open'),admissionHistory:{mode:h.approval?'approval':'open',changes:[]}}:{}) }; await this.state.storage.put('config',config); }
       if (config.kind !== h.kind || config.offline !== h.offline || config.banned.includes(who.address) || config.kind === 'dm' && !config.peers.includes(who.address)) return this.fail(ws,'Room policy mismatch or banned identity');
+      if(config.kind==='room'&&!admitted(config.admission||initialAdmission(config.roleHistory?.genesis||config.owner),config.roles||initialRoles(config.owner),who.address)){
+        const now=Date.now(),denied=await this.state.storage.get('join-denied:'+who.address);
+        if(denied?.expires>now)return this.fail(ws,'Join request declined; try again later');
+        const pending=await this.state.storage.list({prefix:'join-request:'}),existing=pending.get('join-request:'+who.address);
+        if(!existing||existing.expires<=now){
+          if([...pending.values()].filter(v=>v.expires>now).length>=32)return this.fail(ws,'Group request queue full');
+          await this.state.storage.put('join-request:'+who.address,{address:who.address,ts:now,expires:now+LIMITS.ttl});await this.schedule(now+LIMITS.ttl);
+          this.notifyManagers(config);
+        }
+        return this.fail(ws,'Waiting for group approval');
+      }
       const old = await this.members();
       if (!old.some(x=>x.address === who.address) && old.length >= config.maxMembers) return this.fail(ws,'Room full');
       if (old.find(x=>x.address === who.address)?.hello.session !== h.session) { config.revision = (config.revision || 0)+1; await this.state.storage.put('config',config); }
@@ -162,6 +175,10 @@ export class Channel {
       }
     }
     if (h.kind === 'inbox') for (const [key,entry] of await this.state.storage.list({ prefix:'invite:' })) { if (entry.expires > Date.now()&&permitsInvite(await this.state.storage.get('invite-policy'),entry.body.from)) this.send(ws,{ t:'invite', ...entry.body, history:true }); await this.state.storage.delete(key); }
+  }
+  notifyManagers(config){
+    const roles=config.roles||initialRoles(config.owner);
+    for(const ws of this.state.getWebSockets()){const address=ws.deserializeAttachment()?.address;if(address&&managesGroup(roles,address))this.send(ws,{t:'group-requests'});}
   }
   async members() {
     const map = new Map();
@@ -184,7 +201,35 @@ export class Channel {
         const allowed = await gate.fetch(new Request('https://internal/check?key='+key+'&quota='+d.op));
         if (!allowed.ok) throw new Error('Service quota exceeded; try again later');
       }
-      if(d.op==='group_roles'&&m.channel.startsWith('room:')){
+      if(['group_admission_get','group_admission'].includes(d.op)&&m.channel.startsWith('room:')){
+        const config=await this.state.storage.get('config');
+        if(config?.kind!=='room'||config.banned.includes(m.address))throw new Error('Group unavailable');
+        const roles=config.roles||initialRoles(config.owner),state=config.admission||initialAdmission(config.roleHistory?.genesis||config.owner);
+        if(!managesGroup(roles,m.address))throw new Error('Group manager permission required');
+        if(d.op==='group_admission'){
+          const change=d.change;
+          if(!change||!fresh(change.ts)||recoverPersonal(admissionMessage(m.host,m.channel.slice(5),change),d.sig).address!==m.address)throw new Error('Invalid approval signature');
+          const next=applyAdmissionChange(state,roles,m.address,change);
+          if(change.action==='mode'){
+            if(change.mode==='approval'&&(await this.members()).some(member=>!next.approved.includes(member.address)&&!managesGroup(roles,member.address)))throw new Error('Membership changed; refresh and retry');
+          }else{
+            const pending=await this.state.storage.get('join-request:'+change.target);
+            if(!pending||pending.expires<=Date.now()||config.banned.includes(change.target))throw new Error('Join request expired or unavailable');
+          }
+          const history=config.admissionHistory||{mode:'open',changes:[]};history.changes.push({change,sig:d.sig});config.admissionHistory=history;config.admission=next;
+          await this.state.storage.transaction(async tx=>{
+            await tx.put('config',config);
+            if(change.action==='mode'&&change.mode==='open'){for(const [key]of await tx.list({prefix:'join-request:'}))await tx.delete(key);}
+            else if(change.action!=='mode'){
+              await tx.delete('join-request:'+change.target);
+              if(change.action==='reject')await tx.put('join-denied:'+change.target,{expires:Date.now()+600000});
+            }
+          });
+          if(change.action==='reject')await this.schedule(Date.now()+600000);
+          this.broadcast({t:'group-admission',admissionHistory:history});this.notifyManagers(config);
+        }
+        result={pending:[...(await this.state.storage.list({prefix:'join-request:'})).values()].filter(v=>v.expires>Date.now())};
+      }else if(d.op==='group_roles'&&m.channel.startsWith('room:')){
         const config=await this.state.storage.get('config');
         if(config?.kind!=='room'||config.banned.includes(m.address))throw new Error('Group unavailable');
         const roles=config.roles||initialRoles(config.owner),change=d.change;

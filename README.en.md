@@ -6,6 +6,10 @@ End-to-end encrypted chat on Cloudflare Workers and Durable Objects. Live relay 
 
 ![KeyChat](docs/screenshots/wechat.png)
 
+## v2.3.2
+
+Optional group admission approval, signed manager decisions and client-side authorization checks before key distribution. Pending applicants receive no membership or history. Refresh all clients; see [admission limits and behavior](docs/GROUP-ADMISSION.md).
+
 ## v2.3.1
 
 Restores the stylesheet overwritten by HTML, refines desktop/mobile login, and adds signed group administrator changes and ownership transfer. Refresh all clients before using group roles. See [group role details](docs/GROUP-ROLES.md).

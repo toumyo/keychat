@@ -73,7 +73,7 @@ test('local bridge and MCP enforce credentials, browser origin, scopes and revoc
 test('staging configuration rejects production resource reuse',async()=>{
  const {buildConfig}=await import('../scripts/production-config.mjs');
  const production={TURNSTILE_SITE_KEY:'production-widget',R2_BUCKET:'keychat-ciphertext'};
- assert.equal(buildConfig(production).config.vars.RELEASE,'2.3.1');
+ assert.equal(buildConfig(production).config.vars.RELEASE,'2.3.2');
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'production-widget'}),/reuse/);
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-ciphertext'}),/reuse/);
  const {config}=buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-staging-ciphertext'});
@@ -251,5 +251,54 @@ test('group roles serialize concurrent versions and persist across Channel recon
  await kick(2,b);assert.deepEqual((await storage.get('config')).banned,[]);
  await kick(0,c);assert.deepEqual((await storage.get('config')).banned,[]);
  await kick(2,a);assert.deepEqual((await storage.get('config')).banned,[a]);
+
+});
+
+test('admission proofs bind managers, role epochs, policy versions and saved state',async()=>{
+ const {initialRoles,roleDigest,roleMessage}=await import('../src/shared/group-roles.js');
+ const {initialAdmission,admissionDigest,admissionMessage,applyAdmissionChange,verifyAdmissionHistory,admitted}=await import('../src/shared/group-admission.js');
+ const A=newPrivateKey(),B=newPrivateKey(),C=newPrivateKey(),a=accountOf(A).address,b=accountOf(B).address,c=accountOf(C).address,host='localhost',room='d'.repeat(64),base=initialAdmission(a,'approval'),roles=initialRoles(a),rh={genesis:a,changes:[]};
+ const make=(state,action,target,rs=roles)=>({action,target,mode:null,members:[],version:state.version,previous:admissionDigest(state),roleVersion:rs.version,id:randomId(),ts:Date.now()});
+ const change=make(base,'approve',b),next=applyAdmissionChange(base,roles,a,change),history={mode:'approval',changes:[{change,sig:signPersonal(admissionMessage(host,room,change),A)}]};
+ assert.equal(admitted(base,roles,b),false);assert.equal(admitted(next,roles,b),true);assert.equal(admitted(next,roles,c),false);
+ assert.deepEqual(verifyAdmissionHistory(history,rh,host,room,base),next);
+ assert.throws(()=>applyAdmissionChange(base,roles,b,change),/permission/);assert.throws(()=>applyAdmissionChange(next,roles,a,change),/changed/);
+ assert.throws(()=>verifyAdmissionHistory({mode:'approval',changes:[]},rh,host,room,next),/saved state/);
+ assert.throws(()=>verifyAdmissionHistory(history,rh,host,'f'.repeat(64)),/permission/);
+ const altered=structuredClone(history);altered.changes[0].change.target=c;assert.throws(()=>verifyAdmissionHistory(altered,rh,host,room));
+ const grant={action:'grant',target:b,version:0,previous:roleDigest(roles),id:randomId(),ts:Date.now()};rh.changes.push({change:grant,sig:signPersonal(roleMessage(host,room,grant),A)});
+ const adminRoles={version:1,owner:a,admins:[b]},approve=make(next,'approve',c,adminRoles);history.changes.push({change:approve,sig:signPersonal(admissionMessage(host,room,approve),B)});
+ assert.equal(verifyAdmissionHistory(history,rh,host,room,next).approved.includes(c),true);
+ const revoke={action:'revoke',target:b,version:1,previous:roleDigest(adminRoles),id:randomId(),ts:Date.now()};rh.changes.push({change:revoke,sig:signPersonal(roleMessage(host,room,revoke),A)});
+ const current={version:2,owner:a,admins:[]};assert.throws(()=>applyAdmissionChange(next,current,b,{...approve,roleVersion:2}),/permission/);
+ assert.equal(verifyAdmissionHistory(history,rh,host,room,next).approved.includes(c),true); // Historic authorization remains valid.
+});
+
+test('approval gate isolates authenticated applicants and persists atomic decisions',async()=>{
+ const {Channel}=await import('../src/worker.js');const {loginMessage,helloMessage}=await import('../src/shared/protocol.js');
+ const {initialRoles}=await import('../src/shared/group-roles.js');const {initialAdmission,admissionDigest,admissionMessage}=await import('../src/shared/group-admission.js');
+ const {keypair}=await import('../src/client/crypto.js');const A=newPrivateKey(),B=newPrivateKey(),C=newPrivateKey(),a=accountOf(A).address,b=accountOf(B).address,c=accountOf(C).address,room='e'.repeat(64),host='localhost',storage=new Storage(),frames=[];
+ const socket=(key,authenticated=false)=>{const address=accountOf(key).address,hello={kind:'room',session:randomId(),epk:keypair().pub,offline:true,maxMembers:8,peers:[]};let m={host,channel:'room:'+room,nonce:'a'.repeat(64),since:Date.now(),address:authenticated?address:null,tokens:64,at:Date.now(),...(authenticated?{hello,...accountOf(key)}:{})};const ws={hello,deserializeAttachment:()=>m,serializeAttachment:v=>m=v,send:raw=>frames.push({recipient:address,...JSON.parse(raw)}),close:()=>{ws.closed=true;}};return ws;};
+ const owner=socket(A,true),applicant=socket(B),stranger=socket(C,true),sockets=[owner,applicant,stranger],state={storage,getWebSockets:()=>sockets.filter(s=>!s.closed)};let channel=new Channel(state,{});
+ await storage.put('config',{kind:'room',owner:a,banned:[],revision:1,offline:true,maxMembers:8,admission:initialAdmission(a,'approval'),admissionHistory:{mode:'approval',changes:[]}});
+ const authenticate=async(ws,key)=>{const m=ws.deserializeAttachment();await channel.webSocketMessage(ws,JSON.stringify({t:'auth',address:accountOf(key).address,hello:ws.hello,helloSig:signPersonal(helloMessage(host,m.channel,ws.hello),key),sig:signPersonal(loginMessage(host,m.channel,m.nonce,ws.hello),key)}));};
+ await authenticate(applicant,B);assert.equal(applicant.deserializeAttachment().address,null);assert.ok(await storage.get('join-request:'+b));assert.equal((await channel.members()).some(m=>m.address===b),false);assert.equal(frames.some(f=>f.recipient===b&&['ready','join','history','packet'].includes(f.t)),false);assert.equal(await storage.get('member:'+b),undefined);
+ const request=async(ws,key,op,extra={})=>{const id=randomId();await channel.webSocketMessage(ws,JSON.stringify({t:'service',op,id,...extra}));return frames.find(f=>f.id===id&&f.t==='service');};
+ assert.match((await request(stranger,C,'group_admission_get')).error,/permission/);
+ const base=initialAdmission(a,'approval'),change={action:'approve',target:b,mode:null,members:[],version:0,previous:admissionDigest(base),roleVersion:0,id:randomId(),ts:Date.now()},sig=signPersonal(admissionMessage(host,room,change),A);
+ const results=await Promise.all([request(owner,A,'group_admission',{change,sig}),request(owner,A,'group_admission',{change,sig})]);assert.equal(results.filter(x=>x.result).length,1);assert.match(results[1].error,/changed/);assert.equal(await storage.get('join-request:'+b),undefined);
+ channel=new Channel(state,{});assert.equal((await storage.get('config')).admission.approved.includes(b),true);
+ const retry=socket(B);sockets.push(retry);await authenticate(retry,B);assert.equal(retry.deserializeAttachment().address,b);assert.ok(frames.some(f=>f.recipient===b&&f.t==='ready'));
+ // A ban wins over a previously signed approval.
+ const config=await storage.get('config');config.banned.push(b);await storage.put('config',config);const banned=socket(B);sockets.push(banned);await authenticate(banned,B);assert.equal(banned.deserializeAttachment().address,null);
+ // Expired requests are unavailable and are purged by the alarm.
+ await storage.put('join-request:'+c,{address:c,expires:Date.now()-1});const after=config.admission,expired={...change,target:c,version:after.version,previous:admissionDigest(after),id:randomId()};assert.match((await request(owner,A,'group_admission',{change:expired,sig:signPersonal(admissionMessage(host,room,expired),A)})).error,/expired/);
+ await channel.alarm();assert.equal(await storage.get('join-request:'+c),undefined);
+ await storage.put('join-request:'+c,{address:c,expires:Date.now()+60000});
+ const reject={...expired,action:'reject',id:randomId()};assert.ok((await request(owner,A,'group_admission',{change:reject,sig:signPersonal(admissionMessage(host,room,reject),A)})).result);
+ assert.equal(await storage.get('join-request:'+c),undefined);assert.ok((await storage.get('join-denied:'+c)).expires>Date.now());
+ const declined=socket(C);sockets.push(declined);await authenticate(declined,C);assert.equal(declined.deserializeAttachment().address,null);assert.ok(frames.some(f=>f.recipient===c&&f.error==='Join request declined; try again later'));
+ for(let i=0;i<32;i++)await storage.put('join-request:slot'+i,{address:'slot'+i,expires:Date.now()+60000});
+ const D=newPrivateKey(),full=socket(D);sockets.push(full);await authenticate(full,D);assert.equal(full.deserializeAttachment().address,null);assert.ok(frames.some(f=>f.recipient===accountOf(D).address&&f.error==='Group request queue full'));
 
 });
