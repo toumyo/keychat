@@ -1,3 +1,4 @@
+import {initialRoles,roleDigest,roleMessage,verifyRoleHistory,canRemoveMember} from '../shared/group-roles.js';
 import { uploadParts } from './file-parts.js';
 import { acceptMessageChange,applyMessageChange,changeKey } from './message-changes.js';
 import { messagePage } from './message-page.js';
@@ -144,7 +145,7 @@ class Conv {
   hello() { return { epk:this.local.pub,session:this.local.session,kind:this.kind,offline:!!this.offline,maxMembers:this.maxMembers || 32,peers:this.kind === 'dm' ? [S.me.address,this.peer].sort() : [] }; }
   connect() { clearInterval(this.flushTimer);this.flushTimer=setInterval(()=>{if(this.online&&this.outbox.size)this.queue(()=>this.flushOutbox()).catch(report);},2000); const sock=new Socket('/api/v2/room/'+this.roomId+'/ws',()=>this.hello(),d=>{if(this.sock===sock)this.queue(()=>this.onData(d)).catch(report);},true);this.sock=sock; }
   queue(fn) { const p = this.tail.then(()=>{if(S.locking||!S.me)throw new Error(t('Messaging paused'));return fn();}); this.tail = p.catch(()=>{}); return p; }
-  export() { return {messageChanges:this.history?[...this.messageChanges].filter(([,v])=>v.ts>Date.now()-this.retention*86400000):[],archived:this.archived,pinned:this.pinned,muted:this.muted,shareTyping:this.shareTyping,shareReceipts:this.shareReceipts,history:this.history,retention:this.retention,draft:this.draft,messages:this.history?this.msgs.filter(m=>m.ts>Date.now()-this.retention*86400000).slice(-2000):[],outbox:[...this.outbox],logicalSeen:[...this.logicalSeen].slice(-3000),revision:this.revision,kind:this.kind,title:this.title,roomId:this.roomId,peer:this.peer || null,offline:this.offline,maxMembers:this.maxMembers,root:this.root && hex(this.root),local:this.local,members:[...this.members],receivers:[...this.receivers].map(([k,v])=>[k,v.export()]),generations:[...this.generations],sender:this.sender?.export(),generation:this.generation,ratchet:this.ratchet?.export(),peerSession:this.peerSession,seen:[...this.seen].slice(-1500),banned:[...this.banned],owner:this.owner }; }
+  export() { return {roles:this.roles,messageChanges:this.history?[...this.messageChanges].filter(([,v])=>v.ts>Date.now()-this.retention*86400000):[],archived:this.archived,pinned:this.pinned,muted:this.muted,shareTyping:this.shareTyping,shareReceipts:this.shareReceipts,history:this.history,retention:this.retention,draft:this.draft,messages:this.history?this.msgs.filter(m=>m.ts>Date.now()-this.retention*86400000).slice(-2000):[],outbox:[...this.outbox],logicalSeen:[...this.logicalSeen].slice(-3000),revision:this.revision,kind:this.kind,title:this.title,roomId:this.roomId,peer:this.peer || null,offline:this.offline,maxMembers:this.maxMembers,root:this.root && hex(this.root),local:this.local,members:[...this.members],receivers:[...this.receivers].map(([k,v])=>[k,v.export()]),generations:[...this.generations],sender:this.sender?.export(),generation:this.generation,ratchet:this.ratchet?.export(),peerSession:this.peerSession,seen:[...this.seen].slice(-1500),banned:[...this.banned],owner:this.owner }; }
   static restore(o) { const c = new Conv(o);c.messageChanges=new Map(o.messageChanges||[]); c.archived=!!o.archived;c.pinned=!!o.pinned;c.muted=!!o.muted;c.shareTyping=o.shareTyping!==false;c.shareReceipts=o.shareReceipts!==false;c.generation=o.generation||0;c.history=!!o.history;c.retention=o.retention||7;c.draft=o.draft||'';c.msgs=o.messages||[];c.outbox=new Map(o.outbox||[]);c.logicalSeen=new Set(o.logicalSeen||[]);for(const entry of c.outbox.values()){if(['text','file'].includes(entry.payload.type)&&!c.msgs.some(m=>m.id===entry.payload.mid))c.msgs.push({...entry.payload,id:entry.payload.mid,from:S.me.address,ts:entry.createdAt,status:entry.status});} c.root = o.root ? unhex(o.root) : null; c.local = o.local; c.members = new Map(o.members); c.receivers = new Map(o.receivers.map(([k,v])=>[k,SenderChain.restore(v)])); c.generations = new Map(o.generations); c.seen = new Set(o.seen); c.banned = new Set(o.banned); c.sender = o.sender ? SenderChain.restore(o.sender) : null; c.ratchet = o.ratchet ? DoubleRatchet.restore(o.ratchet) : null; return c; }
   member(m) {
     if (!isAddress(m.address) || addressFromPub(m.pubkey) !== m.address || this.banned.has(m.address)) return false;
@@ -157,14 +158,20 @@ class Conv {
   }
   async onData(d) {
     if (d.t === 'ready') {
-      if (!d.config || d.config.offline !== this.offline || this.owner && this.owner !== d.config.owner) throw new Error(t('Room policy changed'));
+      if (!d.config || d.config.offline !== this.offline || this.kind==='dm'&&this.owner&&this.owner!==d.config.owner) throw new Error(t('Room policy changed'));
+      if(this.kind==='room'){
+        const roles=verifyRoleHistory(d.config.roleHistory||{genesis:d.config.owner,changes:[]},location.host,this.roomId,this.roles||(this.owner?initialRoles(this.owner):null));
+        if(roles.owner!==d.config.owner)throw new Error(t('Room policy changed'));
+        this.roles=roles;
+      }
       this.revision = d.config.revision; this.owner = d.config.owner; d.config.banned.forEach(x=>this.banned.add(x)); this.online = true;
       const previous = canonical([...this.members].map(([a,m])=>[a,m.hello.session]).sort());
       this.members.clear(); for (const m of d.members) this.member(m);
       const changed = previous !== canonical([...this.members].map(([a,m])=>[a,m.hello.session]).sort());
       if (this.kind === 'dm') await this.ensureDM(); else if (changed || !this.sender) await this.rotate();
       await persist();
-    } else if (d.t === 'join') { this.revision = d.revision; const changed = this.member(d.member); if (changed) { if (this.kind === 'dm') await this.ensureDM(); else await this.rotate(); } }
+    } else if(d.t==='group-roles'&&this.kind==='room'){this.roles=verifyRoleHistory(d.roleHistory,location.host,this.roomId,this.roles||initialRoles(this.owner));this.owner=this.roles.owner;await persist();}
+    else if (d.t === 'join') { this.revision = d.revision; const changed = this.member(d.member); if (changed) { if (this.kind === 'dm') await this.ensureDM(); else await this.rotate(); } }
     else if (d.t === 'leave') { this.revision = d.revision; if (d.address === S.me.address) { this.online = false; this.sock.close(); } if (this.members.delete(d.address)) { if (this.kind === 'room') await this.rotate(); } }
     else if (d.t === 'presence') { const m = this.members.get(d.address); if (m) m.online = d.online; }
     else if (d.t === 'packet') await this.receive(d,false);
@@ -221,7 +228,7 @@ class Conv {
     if (this.seen.has(p.id)) { this.sock.send({ t:'ack',id:p.id }); return; }
     const ctx = context(this.roomId,p); let payload;
     if (p.kind === 'control') {
-      if (p.header.action === 'kick' && p.from === this.owner && isAddress(p.header.target)) {
+      if (p.header.action === 'kick' && isAddress(p.header.target) && canRemoveMember(this.roles||initialRoles(this.owner),p.from,p.header.target)) {
         this.banned.add(p.header.target); this.members.delete(p.header.target); if (p.header.target === S.me.address) { this.online = false; this.sock.close(); } else if (this.kind === 'room') await this.rotate();
       }
       return;
@@ -317,6 +324,11 @@ class Conv {
   retry(id) {return this.queue(async()=>{const e=this.outbox.get(id);if(!e)return;e.status='queued';e.attempts=0;e.nextAt=0;this.updateStatus(id,'queued');await persist();await this.flushOutbox();});}
   sendPayload(payload,guard) {return this.queue(()=>['text','file','edit','retract'].includes(payload.type)?this.enqueue(payload,guard):this.sendInternal(payload));}
 
+  async changeRole(action,target){
+    if(this.kind!=='room'||!this.online)throw new Error(t('Disconnected'));
+    const roles=this.roles||initialRoles(this.owner),change={action,target,version:roles.version,previous:roleDigest(roles),id:randomId(),ts:Date.now()};
+    await this.sock.request('group_roles',{change,sig:signPersonal(roleMessage(location.host,this.roomId,change),S.priv)});
+  }
   async control(action,target = null) {
     return this.queue(async()=>{ const p = this.packet('control'); const header = { action,target }; const body = await encrypt(random(32),'{}',context(this.roomId,p)+canonical(header)); await this.transmit(p,{ header,...body }); });
   }
@@ -424,14 +436,23 @@ function draw() {
   if (bottom) box.scrollTop = box.scrollHeight;
   $('#typing').textContent = [...c.typing].filter(([,until])=>until > Date.now()).map(([a])=>nameOf(a)).join(', ')+( [...c.typing.values()].some(x=>x > Date.now()) ? ' '+t('is typing…') : '');
   $('#membersList').replaceChildren();
-  for (const [a,m] of c.members) {
+  for (const [a,m] of new Map([...(c.roles?.admins||[]).map(a=>[a,{online:false}]),...c.members])) {
     const row = el('div','member-row'); row.append(avatar(a)); const info = el('button','member-name',a === S.me.address ? t('You') : nameOf(a)); info.title = a;
     info.onclick = run(()=>{ if (a !== S.me.address) return openDM(a); }); row.append(info,el('span','presence'+(m.online ? ' online' : '')));
-    if (c.owner === S.me.address && c.kind === 'room' && a !== S.me.address) { const kick = el('button','quiet',t('Remove')); kick.onclick = run(()=>c.control('kick',a)); row.append(kick); }
+    if(c.kind==='room'){
+      const roles=c.roles||initialRoles(c.owner);row.dataset.address=a;
+      row.append(el('span','group-role',t(a===roles.owner?'Group owner':roles.admins.includes(a)?'Administrator':'Member')));
+      if(canRemoveMember(roles,S.me.address,a)){const kick=el('button','quiet',t('Remove'));kick.onclick=run(()=>c.control('kick',a));row.append(kick);}
+      if(roles.owner===S.me.address&&a!==S.me.address){
+        const role=el('button','quiet',t(roles.admins.includes(a)?'Revoke administrator':'Make administrator'));role.disabled=!c.online;role.onclick=run(()=>c.changeRole(roles.admins.includes(a)?'revoke':'grant',a));
+        const transfer=el('button','quiet',t('Transfer ownership'));transfer.disabled=!c.online||!c.members.has(a);transfer.onclick=()=>{const dialog=$('#transferOwnerDialog');dialog.dataset.address=a;dialog.dataset.conversation=c.id;$('#transferOwnerAddress').textContent=a;dialog.showModal();};row.append(role,transfer);
+      }
+    }
     $('#membersList').append(row);
   }
 }
-function renderVault() { const v = vaultInfo(); $('#unlock').hidden = !v; $('#forget').hidden = !v; $('#unlock').textContent = v?.mode === 'passkey' ? t('Unlock with Passkey') : t('Unlock saved identity'); $('#migrate').hidden = !legacyKey(); }
+function renderPasswordField(){const visible=$('#saveMode').value==='password'||!!vaultInfo();$('#localPassword').hidden=!visible;$('label[for=localPassword]').hidden=!visible;}
+function renderVault() { renderPasswordField();const v = vaultInfo(); $('#unlock').hidden = !v; $('#forget').hidden = !v; $('#unlock').textContent = v?.mode === 'passkey' ? t('Unlock with Passkey') : t('Unlock saved identity'); $('#migrate').hidden = !legacyKey(); }
 function callMediaChanged(state){
  $('#callShare').textContent=t(state.sharing?'Stop sharing':'Share screen');$('#callShare').disabled=state.busy||!calls.stream?.getVideoTracks().length||!navigator.mediaDevices?.getDisplayMedia;
  $('#callShare').setAttribute('aria-pressed',String(state.sharing));$('#screenShareHint').hidden=!state.sharing;
@@ -533,6 +554,7 @@ async function historyBackupOperation(action){
  }finally{$('#backupPassword').value='';$('#historyBackupFile').value='';backupBusy=false;$('#historyExport').disabled=$('#historyImport').disabled=false;}
 }
 function bind() {
+  $('#saveMode').addEventListener('change',renderPasswordField);
   $('#editMessageDialog').addEventListener('close',()=>{editTarget=null;$('#editMessageText').value='';});
   const changeMessage=async type=>{const target=editTarget;if(!target)return;const c=target.conv,m=c.msgs.find(m=>m.id===target.id&&m.from===S.me?.address);if(!m||m.retracted||S.convs.get(c.id)!==c)throw new Error(t('Original message unavailable'));const text=$('#editMessageText').value.trim(),revision=Math.max(m.editRevision||0,c.messageChanges.get(changeKey(m.from,m.id))?.revision||0)+1;if(type==='edit'&&(!text||enc.encode(text).length>LIMITS.maxPlain))throw new Error(t('Message too long'));await c.sendPayload({type,target:m.id,revision,...(type==='edit'?{text}:{})});$('#editMessageDialog').close();render();};
   $('#editMessageForm').onsubmit=run(()=>changeMessage('edit'));$('#retractMessage').onclick=run(()=>changeMessage('retract'));
@@ -555,7 +577,7 @@ function bind() {
   $('#unlock').onclick = run(async()=>{ const {priv,key} = await unlockVault($('#localPassword').value); await login(priv,key); });
   $('#forget').onclick = ()=>{ $('#forgetDialog').showModal(); };
   $('#confirmForget').onclick = run(async()=>{ await forgetVault(); $('#forgetDialog').close(); renderVault(); });
-  $('#migrate').onclick = ()=>{ $('#privInput').value = legacyKey() || ''; $('#saveMode').value = 'password'; toast(t('Set a local password and sign in to replace the old plaintext key')); };
+  $('#migrate').onclick = ()=>{ $('#privInput').value = legacyKey() || ''; $('#saveMode').value = 'password';renderPasswordField(); toast(t('Set a local password and sign in to replace the old plaintext key')); };
   $('#wallet').onclick = run(async()=>{ const { priv } = await walletLogin(); $('#privInput').value = priv; $('#loginHint').textContent = t('Wallet chat key ready. Choose local protection and sign in.'); });
   $('#logout').onclick = run(logout); $('#copyAddr').onclick = run(async()=>{ await navigator.clipboard.writeText(S.me.address); toast(t('Address copied')); });
   $('#backupKey').onclick = ()=>{ $('#backupDialog').showModal(); $('#privateBackup').textContent = S.priv; };
@@ -576,6 +598,7 @@ function bind() {
    const cleaned=plan?plan.cleaned:$('#cleanImageMetadata').checked&&canPreview({mime:file.type,name:file.name});
    await attachmentTask(async(options,guard)=>{const source=cleaned?await cleanImage(file,options):file;guard();const payload=await uploadParts(c,source,{...options,resume:plan,savePlan:async value=>{guard();S.pendingUpload={...value,conversationId:c.id,cleaned};await persist();guard();renderResumeUpload();}});guard();if(S.convs.get(c.id)!==c)throw new Error(t('Conversation unavailable'));$('#cancelTransfer').disabled=true;$('#transferLabel').textContent=t('Sending attachment');await c.sendPayload(payload,guard);guard();if(S.pendingUpload?.fileId===payload.fileId){S.pendingUpload=null;await persist();}renderResumeUpload();});
   });
+  $('#confirmTransferOwner').onclick=run(async()=>{const d=$('#transferOwnerDialog'),c=S.convs.get(d.dataset.conversation);if(!c)throw new Error(t('Conversation unavailable'));await c.changeRole('transfer',d.dataset.address);d.close();});
   $('#members').onclick = ()=>$('#membersDialog').showModal();
   $('#leave').onclick = run(async()=>{ const c = S.convs.get(S.active); if (!c) return;if(c.kind==='dm'&&S.privacy.mode==='known')await savePrivacy({...S.privacy,allowed:S.privacy.allowed.filter(a=>a!==c.peer)}); if (c.online) await c.control('leave'); c.sock.close();clearInterval(c.flushTimer); S.convs.delete(c.id); S.active = [...S.convs.values()].find(x=>x.archived===S.showArchived)?.id || null; await persist(); render(); });
   $('#safety').onclick = ()=>{ const c = S.convs.get(S.active); if (!c?.peerPub) return toast(t('Waiting for the other person')); $('#safetyCode').textContent = safetyCode(S.me.pubkey,c.peerPub); $('#safetyPeer').textContent = c.peer; $('#safetyDialog').showModal(); };

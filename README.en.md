@@ -6,6 +6,10 @@ End-to-end encrypted chat on Cloudflare Workers and Durable Objects. Live relay 
 
 ![KeyChat](docs/screenshots/wechat.png)
 
+## v2.3.1
+
+Restores the stylesheet overwritten by HTML, refines desktop/mobile login, and adds signed group administrator changes and ownership transfer. Refresh all clients before using group roles. See [group role details](docs/GROUP-ROLES.md).
+
 ## v2.3.0
 
 Adds screen sharing, device selection, voice messages, optional image metadata cleanup, encrypted read-only history archives, a local address book and invitation QR, history pagination, authenticated edits/retractions, and resumable authenticated file parts. Both peers must refresh for multipart attachments and message changes. See [release notes](CHANGELOG.md) and [usage details](docs/V2.3.md).
