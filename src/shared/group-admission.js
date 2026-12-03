@@ -20,9 +20,13 @@ export function applyAdmissionChange(state,roles,actor,change){
   if(!['open','approval'].includes(change.mode)||change.target!==null||!Array.isArray(change.members)||change.members.length>32||!change.members.every(a=>isAddress(a)&&toChecksum(a)===a)||new Set(change.members).size!==change.members.length)throw new Error('Invalid admission change');
   next.mode=change.mode;
   if(next.mode==='approval')next.approved=[...new Set([...next.approved,...change.members,roles.owner,...roles.admins])].sort();
- }else if(['approve','reject','invite'].includes(change.action)){
+ }else if(['approve','reject','invite','revoke'].includes(change.action)){
   if(state.mode!=='approval'||change.mode!==null||!Array.isArray(change.members)||change.members.length||!isAddress(change.target)||toChecksum(change.target)!==change.target)throw new Error('Invalid admission change');
   if(change.action==='invite'&&(state.approved.includes(change.target)||managesGroup(roles,change.target)))throw new Error('Identity already approved');
+  if(change.action==='revoke'){
+   if(!state.approved.includes(change.target)||managesGroup(roles,change.target))throw new Error('Approval cannot be revoked');
+   next.approved=next.approved.filter(address=>address!==change.target);
+  }
   if(['approve','invite'].includes(change.action))next.approved=[...new Set([...next.approved,change.target])].sort();
  }else throw new Error('Invalid admission change');
  if(next.approved.length>128)throw new Error('Group approval limit reached');

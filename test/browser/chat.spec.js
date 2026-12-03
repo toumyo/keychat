@@ -307,3 +307,13 @@ test('group approval withholds membership and history until a manager approves',
  await room(b,name,true);await b.locator('#members').click();await expect(b.locator('#groupInviteForm')).toBeHidden();await b.locator('#membersDialog [data-close]').click();await a.locator('#membersDialog [data-close]').click();await send(b,'Joined by signed invitation');await expect(a.locator('#messages')).toContainText('Joined by signed invitation');
  }finally{await ca.close();await cb.close();}
  });
+
+ test('revoked group approval blocks joining until explicitly approved again',async({browser})=>{
+ const ca=await context(browser),cb=await context(browser),a=await ca.newPage(),b=await cb.newPage(),B=newPrivateKey(),address=accountOf(B).address;
+ try{
+ await login(a,newPrivateKey(),true);await login(b,B,true);const name='Revoke '+Date.now();await room(a,name,true,true);await a.locator('#members').click();
+ await a.locator('#groupInviteAddress').fill(address);await a.locator('#groupInviteSubmit').click();const row=a.locator('#unusedApprovals .member-row[data-address="'+address+'"]');await expect(row).toBeVisible();await a.setViewportSize({width:390,height:844});expect(await a.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await a.screenshot({path:'test-results/revoke-approval-mobile.png'});await row.getByRole('button',{name:'Revoke approval',exact:true}).click();await expect(row).toHaveCount(0);
+ await b.locator('#newRoom').click();await b.locator('#roomName').fill(name);await b.locator('#roomPass').fill('room-secret-password');await b.locator('#roomOffline').check();await b.locator('#roomForm button.primary').click();await expect(b.locator('#chatStatus')).toHaveText('Waiting for group approval');await expect(b.locator('#send')).toBeDisabled();
+ await a.locator('#joinRequests .member-row[data-address="'+address+'"]').getByRole('button',{name:'Approve join',exact:true}).click();await b.locator('#retryGroupJoin').click();await expect(b.locator('#send')).toBeEnabled();await expect(row).toHaveCount(0);await a.locator('#membersDialog [data-close]').click();await send(b,'Approved again');await expect(a.locator('#messages')).toContainText('Approved again');
+ }finally{await ca.close();await cb.close();}
+ });

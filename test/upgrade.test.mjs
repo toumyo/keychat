@@ -73,7 +73,7 @@ test('local bridge and MCP enforce credentials, browser origin, scopes and revoc
 test('staging configuration rejects production resource reuse',async()=>{
  const {buildConfig}=await import('../scripts/production-config.mjs');
  const production={TURNSTILE_SITE_KEY:'production-widget',R2_BUCKET:'keychat-ciphertext'};
- assert.equal(buildConfig(production).config.vars.RELEASE,'2.3.4');
+ assert.equal(buildConfig(production).config.vars.RELEASE,'2.3.5');
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'production-widget'}),/reuse/);
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-ciphertext'}),/reuse/);
  const {config}=buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-staging-ciphertext'});
@@ -304,6 +304,14 @@ test('approval gate isolates authenticated applicants and persists atomic decisi
  assert.match((await request(stranger,C,'group_admission',{change:invite,sig:signPersonal(admissionMessage(host,room,invite),C)})).error,/permission/);
  assert.ok((await request(owner,A,'group_admission',{change:invite,sig:signPersonal(admissionMessage(host,room,invite),A)})).result);
  channel=new Channel(state,{});const invited=socket(E);sockets.push(invited);await authenticate(invited,E);assert.equal(invited.deserializeAttachment().address,ee);
+ // Revocation never evicts an active or retained offline member.
+ const revState=(await storage.get('config')).admission,revoke={...invite,action:'revoke',version:revState.version,previous:admissionDigest(revState),id:randomId()};
+ const revokeRequest=()=>request(owner,A,'group_admission',{change:revoke,sig:signPersonal(admissionMessage(host,room,revoke),A)});
+ assert.match((await revokeRequest()).error,/is a member/);invited.closed=true;
+ assert.match((await revokeRequest()).error,/is a member/);
+ await storage.delete('member:'+ee);assert.ok((await revokeRequest()).result);
+ channel=new Channel(state,{});const revoked=socket(E);sockets.push(revoked);await authenticate(revoked,E);assert.equal(revoked.deserializeAttachment().address,null);
+ assert.ok(await storage.get('join-request:'+ee));
  const afterInvite=(await storage.get('config')).admission,blockedInvite={...invite,target:b,version:afterInvite.version,previous:admissionDigest(afterInvite),id:randomId()};
  assert.ok((await request(owner,A,'group_admission',{change:blockedInvite,sig:signPersonal(admissionMessage(host,room,blockedInvite),A)})).error);
  for(let i=0;i<32;i++)await storage.put('join-request:slot'+i,{address:'slot'+i,expires:Date.now()+60000});
@@ -348,4 +356,11 @@ test('AI search pages matching retained messages and applies strict scoped filte
  assert.throws(()=>applyAdmissionChange(base,roles,b,change),/permission/);
  assert.throws(()=>applyAdmissionChange(next,roles,a,change),/changed/);
  assert.throws(()=>applyAdmissionChange(next,roles,a,{...change,version:1,previous:admissionDigest(next)}),/already approved/);
+ const revoke={...change,action:'revoke',version:1,previous:admissionDigest(next),id:randomId()},revoked=applyAdmissionChange(next,roles,a,revoke);
+ assert.equal(admitted(revoked,roles,b),false);history.changes.push({change:revoke,sig:signPersonal(admissionMessage('localhost','room',revoke),A)});
+ assert.deepEqual(verifyAdmissionHistory(history,{genesis:a,changes:[]},'localhost','room',next),revoked);
+ assert.throws(()=>verifyAdmissionHistory({...history,changes:history.changes.slice(0,1)},{genesis:a,changes:[]},'localhost','room',revoked),/saved state/);
+ assert.throws(()=>applyAdmissionChange(next,roles,a,{...revoke,target:a}),/cannot be revoked/);
+ assert.throws(()=>applyAdmissionChange(revoked,roles,a,revoke),/changed/);
+
  });

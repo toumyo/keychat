@@ -17,7 +17,7 @@ export default {
     if (p[1] !== 'v2') return json({ error:'Please reload: KeyChat v2 required' },426);
     const origin = request.headers.get('Origin');
     if (origin && origin !== u.origin) return json({ error:'Origin rejected' },403);
-    if (p[2] === 'config') return json({ version:2,release:env.RELEASE||'2.3.4',deployment:env.VERSION_INFO?.id||'local',environment:env.ENVIRONMENT||'development',features:{calls:env.CALLS_ENABLED!=='false',directory:env.DIRECTORY_ENABLED!=='false',aiBridge:env.AI_BRIDGE_ENABLED!=='false'}, turnstile:env.TURNSTILE_SITE_KEY || '', local:env.LOCAL_DEV === 'true' && ['localhost','127.0.0.1'].includes(u.hostname), pushKey:env.VAPID_PUBLIC_KEY || '', files:!!env.FILES_BUCKET&&env.FILES_ENABLED!=='false', turn:!!env.TURN_KEY_ID&&!!env.TURN_KEY_API_TOKEN });
+    if (p[2] === 'config') return json({ version:2,release:env.RELEASE||'2.3.5',deployment:env.VERSION_INFO?.id||'local',environment:env.ENVIRONMENT||'development',features:{calls:env.CALLS_ENABLED!=='false',directory:env.DIRECTORY_ENABLED!=='false',aiBridge:env.AI_BRIDGE_ENABLED!=='false'}, turnstile:env.TURNSTILE_SITE_KEY || '', local:env.LOCAL_DEV === 'true' && ['localhost','127.0.0.1'].includes(u.hostname), pushKey:env.VAPID_PUBLIC_KEY || '', files:!!env.FILES_BUCKET&&env.FILES_ENABLED!=='false', turn:!!env.TURN_KEY_ID&&!!env.TURN_KEY_API_TOKEN });
     try {
       if(p[2]==='file'&&idOK(p[3])&&p.length===5&&['status','complete'].includes(p[4])&&request.method===(p[4]==='status'?'GET':'POST'))return fileStub(env,p[3]).fetch(internal(request,'',p[4]));
       if(p[2]==='file'&&idOK(p[3])&&p.length===6&&p[4]==='parts'&&/^[0-9]{1,2}$/.test(p[5])&&['PUT','GET'].includes(request.method)){const r=internal(request,'',request.method==='PUT'?'part-upload':'part-download'),url=new URL(r.url);url.searchParams.set('index',p[5]);return fileStub(env,p[3]).fetch(new Request(url,r));}
@@ -212,6 +212,8 @@ export class Channel {
           const next=applyAdmissionChange(state,roles,m.address,change);
           if(change.action==='mode'){
             if(change.mode==='approval'&&(await this.members()).some(member=>!next.approved.includes(member.address)&&!managesGroup(roles,member.address)))throw new Error('Membership changed; refresh and retry');
+          }else if(change.action==='revoke'){
+            if((await this.members()).some(member=>member.address===change.target))throw new Error('Identity is a member; use member removal');
           }else if(change.action==='invite'){
             if(config.banned.includes(change.target))throw new Error('Room policy mismatch or banned identity');
           }else{
