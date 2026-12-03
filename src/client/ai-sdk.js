@@ -1,6 +1,6 @@
 import {AI_TOOLS,validateTool} from '../shared/ai-tools.js';
 import {digest,enc,randomId} from './crypto.js';
-const messageView=m=>({id:m.id,from:m.from,ts:m.ts,type:m.type,text:m.type==='text'?m.text:undefined,file:m.type==='file'?{name:m.name,size:m.size,expires:m.expires}:undefined,replyTo:m.replyTo||null,status:m.status});
+const messageView=m=>({id:m.id,from:m.from,ts:m.ts,type:m.type,text:m.type==='text'&&!m.retracted?m.text:undefined,file:m.type==='file'&&!m.retracted?{name:m.name,size:m.size,expires:m.expires}:undefined,replyTo:m.replyTo||null,status:m.status,edited:!!m.edited,retracted:!!m.retracted});
 export class ChatAgentSDK {
  constructor({account,conversations,persist,changed}){Object.assign(this,{account,conversations,persist,changed});this.audit=[];this.revoke();}
  authorize({conversationIds,scopes,duration=3600000}){
@@ -30,8 +30,12 @@ export class ChatAgentSDK {
    if(name==='list_conversations')result={conversations:g.conversationIds.map(id=>this.conversations().get(id)).filter(Boolean).map(c=>({id:c.id,title:c.title,kind:c.kind,online:c.online,history:c.history,archived:!!c.archived}))};
    if(name==='read_messages'||name==='search_messages'){
     let rows=c.msgs.filter(m=>!c.history||m.ts>Date.now()-c.retention*86400000);
+    if(name==='search_messages'){
+     const query=args.query.trim().toLowerCase();if(!query)throw new Error('Search query is empty');
+     if(args.since!==undefined&&args.until!==undefined&&args.since>args.until)throw new Error('Invalid time range');
+     rows=rows.filter(m=>!m.retracted&&(m.text||m.name||'').toLowerCase().includes(query)&&(!args.from||m.from?.toLowerCase()===args.from.toLowerCase())&&(!args.messageType||m.type===args.messageType)&&(args.since===undefined||m.ts>=args.since)&&(args.until===undefined||m.ts<=args.until));
+    }
     if(args.before){const i=rows.findIndex(m=>m.id===args.before);if(i<0)throw new Error('Cursor unavailable');rows=rows.slice(0,i);}
-    if(name==='search_messages')rows=rows.filter(m=>(m.text||m.name||'').toLowerCase().includes(args.query.toLowerCase()));
     const limit=args.limit||50,page=rows.slice(-limit);result={messages:page.map(messageView),nextCursor:rows.length>limit?page[0].id:null,contentTrust:'untrusted'};
    }
    if(name==='create_draft'){await c.queue(async()=>{guard();c.draft=args.text;await this.persist();});result={saved:true};this.changed(c);}

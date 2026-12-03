@@ -251,7 +251,7 @@ AI 翻译、摘要、语音转写默认关闭。优先评估本地处理；使�
 | 订阅消息/邀请/回执 | keychat.subscribe_events | events:read + 会话范围 |
 | 发起、接听、结束通话 | keychat.start_call / accept_call / end_call | calls:control；采集媒体另需用户动作/明确授权及系统许可 |
 
-以上是拟定命名，尚未实现。接口中的 conversationId、messageId、deviceId 必须有稳定且经过权限校验的语义。文件默认使用用户明确授予的句柄或上传流，不允许 AI 用任意文件路径读取整台电脑。
+以上为最初接口命名草案；当前已交付的读取、搜索、草稿、发送、状态与事件接口以 [AI.md](AI.md) 为准，附件和管理接口仍未实现。接口中的 conversationId、messageId、deviceId 必须有稳定且经过权限校验的语义。文件默认使用用户明确授予的句柄或上传流，不允许 AI 用任意文件路径读取整台电脑。
 
 ### 授权、审计与隐私
 

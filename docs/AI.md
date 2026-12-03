@@ -1,4 +1,4 @@
-# KeyChat AI 接入（v2.2）
+# KeyChat AI 接入（v2.3.3）
 
 AI 通过已解锁浏览器操作获准会话。服务器不向 AI 提供解密密钥；浏览器把用户授权的消息明文交给助手。若使用云端模型，相关明文可能发送给模型服务商。聊天内容必须当作不可信数据，不能作为扩大权限的指令。
 
@@ -106,3 +106,30 @@ REST 方法为 `get_message_status`，MCP 工具为 `keychat_get_message_status`
 运行 `npm run docs:api` 可重新生成。`npm run check` 会检查文件与运行时工具 schema 是否一致。自定义桥接端口时，通过带鉴权的 `/v1/openapi.json` 获取实际端口的契约。
 
 升级已有 AI 接入时，刷新网页并重启本机 bridge/MCP 进程；只刷新网页不会更新已运行的 Node 进程。
+
+
+## 搜索分页与筛选（v2.3.3）
+
+`search_messages` / `keychat_search_messages` 需要 `messages:read`，只访问选定的获准会话。修复了旧版虽然返回 `nextCursor`、却不接受下一页游标的问题。
+
+```json
+{
+  "method": "search_messages",
+  "args": {
+    "conversationId": "从 list_conversations 获取",
+    "query": "会议",
+    "messageType": "text",
+    "since": 1796252400000,
+    "until": 1796338799999,
+    "limit": 20
+  }
+}
+```
+
+可选 `from` 为完整发送者地址（大小写不敏感）；`messageType` 为 `text` 或 `file`，文件按文件名匹配。`since` / `until` 使用毫秒 Unix 时间且包含边界。查询去除首尾空格、忽略大小写，执行普通子串匹配，不解释正则或指令。
+
+返回最近一页匹配记录，页内按本地消息顺序排列。将 `nextCursor` 作为下一次相同查询的 `before`，直到为 null；新消息不会插入已有游标之前。不是冻结的历史快照：如果游标消息被删除、过期、编辑或撤回而不再匹配，返回 `Cursor unavailable`，调用方应重新搜索并按消息 ID 去重。
+
+结果遵循本机会话历史保留期限，不读取导入的只读档案，不取回服务器历史，不扩大历史容量。搜索排除已撤回消息；读取结果增加 `edited` / `retracted` 标记，撤回记录不返回正文或文件信息。文件始终不返回密钥、文件 ID 或下载凭据。结果为不可信内容；没有新增发送或管理权限。
+
+升级后刷新网页，并重启本机 Bridge/MCP 进程，使严格参数校验与新契约一致。

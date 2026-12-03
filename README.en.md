@@ -6,6 +6,10 @@ End-to-end encrypted chat on Cloudflare Workers and Durable Objects. Live relay 
 
 ![KeyChat](docs/screenshots/wechat.png)
 
+## v2.3.3
+
+AI local search now supports older-page cursors, sender/type/time filters and retraction-aware views. Refresh the web client and restart Bridge/MCP; see [AI documentation](docs/AI.md).
+
 ## v2.3.2
 
 Optional group admission approval, signed manager decisions and client-side authorization checks before key distribution. Pending applicants receive no membership or history. Refresh all clients; see [admission limits and behavior](docs/GROUP-ADMISSION.md).
