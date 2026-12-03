@@ -1,5 +1,7 @@
 # 最新交付状态
 
+v2.3.6 已于 2026-12-03 合并 main 并发布，部署提交 `051a94c3289c79cb1e2403b964b7c28da469ff3b`，Cloudflare 版本 `7b28ada0-74b5-4839-8975-d30e7074b2e3`。新增群主签名的仅限邀请模式，切换清空申请并保留当前及已有批准成员；手机界面已检查。39 单元/安全、12 Miniflare、26 浏览器场景（共 77 项）、PR/main CI、安全扫描及生产冒烟通过，依赖扫描 0 漏洞。自动部署仍缺专用 CI token，本次通过本机 Wrangler 发布。使用前所有成员请刷新。见 [v2.3.6 Release](https://github.com/toumyo/keychat/releases/tag/v2.3.6) 和 [入群指南](GROUP-ADMISSION.md)。
+
 v2.3.5 已于 2026-12-03 合并 main 并发布，部署提交 `a93085b22eabc2c559aff1f16d216be1bb833d95`，Cloudflare 版本 `ff6e2c16-d65b-4f64-b24b-a73e2907d63d`。审批群支持签名撤销非成员加入资格；在线及保留中的离线成员由服务端保护，手机布局已检查。38 单元/安全、12 Miniflare、25 浏览器场景（共 75 项）、PR/main CI、安全扫描及生产冒烟通过，依赖扫描 0 漏洞。本次使用本机 Wrangler 发布；自动部署仍缺专用 CI token。所有成员使用新操作前请刷新。见 [v2.3.5 Release](https://github.com/toumyo/keychat/releases/tag/v2.3.5) 和 [入群指南](GROUP-ADMISSION.md)。
 
 v2.3.4 已于 2026-12-03 合并 main 并发布，部署提交 `3e6d616d6ae5e9391e37e365727ebf09815f044d`，Cloudflare 版本 `c422abe2-088c-4c05-aad5-32e2e6b0f1a7`。审批群支持管理员按聊天地址预先邀请。38 单元/安全、12 Miniflare、24 浏览器场景（共 74 项）、PR/main CI、安全扫描及生产冒烟通过。本次通过本机 Wrangler 发布，自动部署仍缺专用 CI token。邀请不发送通知、不自动分享密码，仍计入 32 次审批操作预算；所有成员需刷新网页。见 [入群指南](GROUP-ADMISSION.md) 和 [v2.3.4 Release](https://github.com/toumyo/keychat/releases/tag/v2.3.4)。
