@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -21,7 +21,14 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm audit --audit-level=high
-      - run: npx playwright install --with-deps chromium
+      - name: Install Chromium system dependencies
+        timeout-minutes: 7
+        run: bash scripts/ci-browser-deps.sh
+      - name: Install Chromium browser
+        timeout-minutes: 5
+        env:
+          PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT: 60000
+        run: npx playwright install chromium
       - run: npm run test:browser
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: failure()
@@ -31,7 +38,7 @@ jobs:
           retention-days: 7
   deployment-config:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       ready: ${{ steps.credentials.outputs.ready }}
     steps:
@@ -49,7 +56,7 @@ jobs:
   deploy:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.deployment-config.outputs.ready == 'true'
     needs: [test, deployment-config]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 15
     permissions:

@@ -73,7 +73,7 @@ test('local bridge and MCP enforce credentials, browser origin, scopes and revoc
 test('staging configuration rejects production resource reuse',async()=>{
  const {buildConfig}=await import('../scripts/production-config.mjs');
  const production={TURNSTILE_SITE_KEY:'production-widget',R2_BUCKET:'keychat-ciphertext'};
- assert.equal(buildConfig(production).config.vars.RELEASE,'2.3.8');
+ assert.equal(buildConfig(production).config.vars.RELEASE,'2.3.9');
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'production-widget'}),/reuse/);
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-ciphertext'}),/reuse/);
  const {config}=buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-staging-ciphertext'});
@@ -405,4 +405,31 @@ test('video preview inspects bounded containers rather than filenames',async()=>
  new DataView(mp4.buffer).setUint32(0,5000);assert.throws(()=>videoType(mp4),/Invalid/);
  assert.equal(canPreviewVideo({name:'clip.WEBM'}),true);assert.equal(canPreviewVideo({name:'clip.html',mime:'text/html'}),false);
  const malformed=webm.slice();malformed[4]=0;assert.throws(()=>videoType(malformed),/Invalid/);
+});
+
+test('release health tolerates bounded propagation but never hides invalid production config',async()=>{
+ const {waitForRelease}=await import('../scripts/release-health.mjs');const base={version:2,local:false,release:'old',deployment:'deployment'};let calls=0,waits=0;
+ const fetchImpl=async(url,options)=>{assert.equal(options.cache,'no-store');assert.ok(options.signal);return Response.json({...base,release:++calls===3?'new':'old'});};
+ assert.equal((await waitForRelease('https://example.test','new',{fetchImpl,sleep:async()=>{waits++;}})).release,'new');assert.equal(calls,3);assert.equal(waits,2);
+ calls=0;await assert.rejects(waitForRelease('https://example.test','new',{fetchImpl:async()=>{calls++;return Response.json(base);},sleep:async()=>{},attempts:2}),/did not converge/);assert.equal(calls,2);
+ for(const reply of [()=>new Response('',{status:403}),()=>Response.json({...base,local:true}),()=>Response.json({...base,version:1}),()=>Response.json({...base,deployment:''}),()=>new Response('invalid')]){calls=0;await assert.rejects(waitForRelease('https://example.test','new',{fetchImpl:async()=>{calls++;return reply();},sleep:async()=>{throw new Error('Must not retry');}}));assert.equal(calls,1);}
+ await assert.rejects(waitForRelease('https://example.test','new',{attempts:7}),/bounds/);
+});
+
+test('CI dependency retries recover once but remain fatal after two failures',async()=>{
+ const {spawnSync}=await import('node:child_process');const directory=await mkdtemp(join(tmpdir(),'keychat-ci-deps-'));const count=join(directory,'count');
+ try{
+ await writeFile(join(directory,'timeout'),`#!/usr/bin/env bash
+set -eu
+count=0
+if [ -f "$COUNT_FILE" ]; then count=$(cat "$COUNT_FILE"); fi
+count=$((count+1))
+printf '%s' "$count" > "$COUNT_FILE"
+if [ "$*" != '--signal=TERM --kill-after=10s 180s npx playwright install-deps chromium' ]; then exit 99; fi
+if [ "$SCENARIO" = recover ] && [ "$count" -eq 2 ]; then exit 0; fi
+exit 42
+`,{mode:0o755});
+ await writeFile(join(directory,'sleep'),'#!/usr/bin/env bash\nexit 0\n',{mode:0o755});
+ for(const [scenario,status]of [['recover',0],['fail',1]]){await writeFile(count,'0');const run=spawnSync('bash',[new URL('../scripts/ci-browser-deps.sh',import.meta.url).pathname],{env:{...process.env,PATH:directory+':'+process.env.PATH,COUNT_FILE:count,SCENARIO:scenario},encoding:'utf8',timeout:10000});assert.equal(run.status,status,run.stderr);assert.equal(await readFile(count,'utf8'),'2');if(status)assert.match(run.stdout,/::error::/);else assert.doesNotMatch(run.stdout,/::error::/);}
+ }finally{await rm(directory,{recursive:true,force:true});}
 });
