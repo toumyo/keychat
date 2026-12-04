@@ -8,7 +8,7 @@ import {ChatAgentSDK} from '../src/client/ai-sdk.js';
 import {validateTool} from '../src/shared/ai-tools.js';
 import {createBridge} from '../src/ai/bridge.mjs';
 import WebSocket from 'ws';
-import {mkdtemp,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Client} from '@modelcontextprotocol/sdk/client/index.js';
@@ -73,7 +73,7 @@ test('local bridge and MCP enforce credentials, browser origin, scopes and revoc
 test('staging configuration rejects production resource reuse',async()=>{
  const {buildConfig}=await import('../scripts/production-config.mjs');
  const production={TURNSTILE_SITE_KEY:'production-widget',R2_BUCKET:'keychat-ciphertext'};
- assert.equal(buildConfig(production).config.vars.RELEASE,'2.3.7');
+ assert.equal(buildConfig(production).config.vars.RELEASE,'2.3.8');
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'production-widget'}),/reuse/);
  assert.throws(()=>buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-ciphertext'}),/reuse/);
  const {config}=buildConfig({...production,KEYCHAT_DEPLOY_TARGET:'staging',STAGING_TURNSTILE_SITE_KEY:'staging-widget',STAGING_R2_BUCKET:'keychat-staging-ciphertext'});
@@ -395,4 +395,14 @@ test('lossless approval history supports 128 signed changes, rejects tampering a
  assert.throws(()=>decodeAdmissionHistory({...packed,format:'other'}),/compressed/);assert.throws(()=>decodeAdmissionHistory({...packed,changes:[...packed.changes,packed.changes[0]]}),/compressed/);
  assert.throws(()=>verifyAdmissionHistory({...packed,changes:packed.changes.slice(0,31)},rh,host,room,pinned),/saved state/);
  const last=history.changes.at(-1).change;assert.throws(()=>applyAdmissionChange(state,roles,a,{...last,version:state.version,previous:admissionDigest(state)}),/limit/);
+});
+
+test('video preview inspects bounded containers rather than filenames',async()=>{
+ const {videoType,canPreviewVideo}=await import('../src/client/video-preview.js');
+ const webm=new Uint8Array(await readFile(new URL('./fixtures/preview.webm',import.meta.url)));assert.equal(videoType(webm),'video/webm');
+ const mp4=new Uint8Array(24);new DataView(mp4.buffer).setUint32(0,24);mp4.set(new TextEncoder().encode('ftypisom'),4);mp4.set(new TextEncoder().encode('mp42'),16);assert.equal(videoType(mp4),'video/mp4');
+ assert.throws(()=>videoType(new TextEncoder().encode('<svg onload="alert(1)"></svg>')),/MP4 and WebM/);assert.throws(()=>videoType(webm.slice(0,8)),/Invalid/);
+ new DataView(mp4.buffer).setUint32(0,5000);assert.throws(()=>videoType(mp4),/Invalid/);
+ assert.equal(canPreviewVideo({name:'clip.WEBM'}),true);assert.equal(canPreviewVideo({name:'clip.html',mime:'text/html'}),false);
+ const malformed=webm.slice();malformed[4]=0;assert.throws(()=>videoType(malformed),/Invalid/);
 });

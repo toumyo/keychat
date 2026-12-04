@@ -1,4 +1,8 @@
 const messages = {
+"Preview video":{"zh":"预览视频","ja":"動画をプレビュー"},
+"Video preview supports MP4 and WebM only":{"zh":"视频预览仅支持 MP4 和 WebM","ja":"動画プレビューはMP4とWebMのみ対応しています"},
+"Invalid video container":{"zh":"视频文件格式无效","ja":"動画のファイル形式が無効です"},
+"Cannot preview this video. Download the original file.":{"zh":"无法预览此视频，请下载原文件观看","ja":"この動画はプレビューできません。元のファイルをダウンロードしてください"},
 "Who can join":{"zh":"谁可以加入","ja":"参加できる人"},
 "Anyone with room details":{"zh":"知道房间信息的任何人","ja":"ルーム情報を知っている人"},
 "Approve join requests":{"zh":"申请后由管理员审批","ja":"参加申請を管理者が承認"},

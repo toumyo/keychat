@@ -1,5 +1,10 @@
 # KeyChat v2.3
 
+## v2.3.8 · 2026-12-04
+
+MP4/WebM attachments can now be decrypted locally for manual video preview. Closing or locking clears playback resources. The 10 MiB limit remains; codec support depends on the browser. See [video preview guide](docs/VIDEO-PREVIEW.md).
+
+
 ## v2.3.7 · 2026-12-04
 
 Lossless address interning expands admission history from 32 to 128 operations while preserving every signature and rollback check. Existing history converts on its next mutation. Refresh all clients; older versions cannot read the compact encoding. See [admission guide](docs/GROUP-ADMISSION.md).

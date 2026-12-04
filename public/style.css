@@ -58,3 +58,5 @@
  .login-card>.muted{margin-bottom:22px}
  .login-card .privacy-note{margin-top:18px}
 }
+
+#videoPlayer{display:block;width:100%;max-height:65vh;object-fit:contain;background:#111;border-radius:8px}
