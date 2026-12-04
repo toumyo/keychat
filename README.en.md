@@ -1,5 +1,10 @@
 # KeyChat v2.3
 
+## v2.3.9 · 2026-12-04
+
+CI pins Ubuntu 24.04 and bounds browser dependency installation retries. Production smoke tolerates bounded release propagation while invalid configuration or a persistent mismatch still fails. See [CI reliability](docs/CI-RELIABILITY.md).
+
+
 ## v2.3.8 · 2026-12-04
 
 MP4/WebM attachments can now be decrypted locally for manual video preview. Closing or locking clears playback resources. The 10 MiB limit remains; codec support depends on the browser. See [video preview guide](docs/VIDEO-PREVIEW.md).
