@@ -1,5 +1,7 @@
 # 最新交付状态
 
+v2.3.8 已于 2026-12-04 合并 main 并发布，部署提交 `771ae174806fca30ed9ebc8c2e3a805f9bd94cac`，Cloudflare 版本 `eb566351-a5ca-4f27-91a4-6dfe2be724ec`。新增手动加密视频预览及锁定资源清理，中日英入口和手机布局已检查。41 单元/安全、12 Miniflare、28 浏览器场景（共 81 项）、PR/main CI、安全扫描及生产冒烟通过，依赖审计 0 漏洞。main 首次停滞于系统依赖安装，重跑完整通过；部署传播后的线上版本已核对。本次使用本机 Wrangler 发布，自动部署仍缺专用 CI token。具体编码支持依赖浏览器，真实平台编码器验收仍待完成。见 [v2.3.8 Release](https://github.com/toumyo/keychat/releases/tag/v2.3.8) 和 [视频预览指南](VIDEO-PREVIEW.md)。
+
 v2.3.7 已于 2026-12-04 合并 main 并发布，部署提交 `2de8f76d1601b7864764d5990112ba2b93d3088e`，Cloudflare 版本 `93ec5d0a-481d-49fe-9085-66c32dc8528a`。审批历史无损压缩，操作容量由 32 次提高至 128 次，保留全部签名和防回滚验证。40 单元/安全、12 Miniflare、27 浏览器场景（共 79 项）、PR/main CI、安全扫描和生产冒烟通过，依赖审计 0 漏洞。PR/main 首次安装环境停滞，重跑均完整通过。本次使用本机 Wrangler 发布；自动部署仍缺专用 CI token。所有成员需刷新，写入新编码后不可回滚旧版；可裁剪检查点仍未实现。见 [v2.3.7 Release](https://github.com/toumyo/keychat/releases/tag/v2.3.7) 和 [入群指南](GROUP-ADMISSION.md)。
 
 v2.3.6 已于 2026-12-03 合并 main 并发布，部署提交 `051a94c3289c79cb1e2403b964b7c28da469ff3b`，Cloudflare 版本 `7b28ada0-74b5-4839-8975-d30e7074b2e3`。新增群主签名的仅限邀请模式，切换清空申请并保留当前及已有批准成员；手机界面已检查。39 单元/安全、12 Miniflare、26 浏览器场景（共 77 项）、PR/main CI、安全扫描及生产冒烟通过，依赖扫描 0 漏洞。自动部署仍缺专用 CI token，本次通过本机 Wrangler 发布。使用前所有成员请刷新。见 [v2.3.6 Release](https://github.com/toumyo/keychat/releases/tag/v2.3.6) 和 [入群指南](GROUP-ADMISSION.md)。
